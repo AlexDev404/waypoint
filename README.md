@@ -19,7 +19,18 @@ Then in Chrome: `chrome://extensions` → Developer mode → **Load unpacked** �
 Settings opens on first install: add your API key, optionally a base URL, click **Test
 connection**, pick a model, **Save**. Open the panel from the toolbar icon or `Ctrl+Shift+Y`.
 
-`npm run dev` rebuilds on change (reload the extension afterwards).
+`npm run dev` rebuilds on change (reload the extension afterwards). `npm run icons` redraws the
+icon (a map-paper pin on a moss-to-pine tile) into `public/icons/`.
+
+## Using it
+
+- **Model switcher:** click the model name at the top of the panel. Type to search by name or ID;
+  recently used models are pinned, and long server catalogs are capped at 40 rows with a count.
+- **Regenerate:** reruns your last message and replaces the reply.
+- **Files:** when you ask for a spreadsheet, export or document, the agent shares a file in the
+  chat with a preview (CSV and `.xlsx` as tables, text, images), **Download** (keeps the file
+  name) and **Open**. Files are stored with the chat and deleted with it.
+- **Tasks keep running** when you close the panel; chats are saved (last 50).
 
 ### Prompts file
 
@@ -38,13 +49,22 @@ Agentic Platform subscription). In Settings → **Docker sandboxes**: enable it,
 ID and a personal access token with **Allow Cloud Sandboxes access**, and click **Test access**.
 
 - **Kit** defaults to `sbx/shell:3` (the shell kit); clear it to use a plain image instead.
+  Fetching a kit by reference needs a token with **Read-only** (or higher) repository access as
+  well; without it, Waypoint falls back to the shell kit bundled in the SDK.
+- **Size** defaults to Micro (1 CPU, 2 GB).
 - **Sandbox per**: each chat gets its own sandbox (deleted with the chat, or after each task),
   or one shared sandbox for all chats (delete it from Settings).
 - The agent asks before starting a sandbox unless you choose "Act without asking".
+- **Python:** the agent is told it has root in the sandbox and gets a setup script that installs
+  Python with numpy, pandas, scipy, matplotlib, seaborn, openpyxl, xlsxwriter, requests,
+  beautifulsoup4, lxml and tabulate into `/opt/venv` (installing `python3-venv` if missing). It
+  does nothing once set up. If the agent's first `python`/`pip` command comes before setup,
+  Waypoint runs the script first; a failed setup is reported but never blocks the command.
 
 Tools it gets: `sandbox_exec`, `sandbox_write_file`, `sandbox_read_file`, `sandbox_expose_port`,
 plus `sandbox_path` (run a sandbox script on a page), `save_to_sandbox_path` (send page data into
-the sandbox) and `upload_file` from sandbox files. Uses the official `@docker/sandboxes` SDK,
+the sandbox), and `upload_file` / `share_file` from sandbox files (e.g. an `.xlsx` or chart built
+there). Uses the official `@docker/sandboxes` SDK,
 whose browser/worker build runs in the extension's service worker.
 
 ## How it works
@@ -53,10 +73,10 @@ whose browser/worker build runs in the extension's service worker.
 |---|---|---|
 | Chat host | `src/background/host.ts` | Runs the agent and stores chats in the **service worker**, so tasks keep going when the panel closes and chats survive restarts (last 50 kept). Panels connect over a port and only display state. |
 | Agent loop | `src/agent/loop.ts` | Manual streaming tool-use loop: streams text/thinking, runs tools, returns all results in one message, adds `<system-reminder>` tab context when tabs change, handles refusal / max_tokens / cancel. |
-| Tools | `src/agent/tools.ts` | Browser: `computer`, `navigate`, `read_page`, `find`, `get_page_text`, `form_input`, `upload_file`, `handle_dialog`, `javascript_tool`, `read_console_messages`. Tabs: `tabs_context`, `tabs_create`, `tabs_close`. Web: `web_fetch`, server-side `web_search` (Auto/On/Off). Planning: `update_plan`, `TodoWrite`. Sandbox tools when enabled. Inputs are Zod schemas (also the JSON Schema sent to the API) and are validated before running. |
+| Tools | `src/agent/tools.ts` | Browser: `computer`, `navigate`, `read_page`, `find`, `get_page_text`, `form_input`, `upload_file`, `handle_dialog`, `javascript_tool`, `read_console_messages`. Tabs: `tabs_context`, `tabs_create`, `tabs_close`. Web: `web_fetch`, server-side `web_search` (Auto/On/Off). Files: `share_file`. Planning: `update_plan`, `TodoWrite`. Sandbox tools when enabled. Inputs are Zod schemas (also the JSON Schema sent to the API) and are validated before running. |
 | Browser engine | `src/browser/cdp.ts` | Chrome DevTools Protocol via `chrome.debugger`: screenshots (scaled so coordinates map back exactly), real mouse/keyboard/scroll input, JavaScript unaffected by page CSP. |
 | Page side | `src/content/content.ts` | Accessibility tree with stable `ref_N` IDs, element search, page text, form filling, and the working overlay (vignette, animated pointer with click ripple, Stop pill), hidden during screenshots. |
-| UI | `src/sidepanel`, `src/options` | Chat with a "Used Waypoint (N actions)" log, activity spinner, permission and plan cards, todo list, chat history, settings. |
+| UI | `src/sidepanel`, `src/options` | Chat with a "Used Waypoint (N actions)" log, activity spinner, searchable model switcher, Regenerate, file cards, permission and plan cards, todo list, chat history, settings. |
 
 **Permissions.** "Ask before acting" lets reading tools run freely and asks per site before
 clicking, typing, navigating to a new site, filling forms, running scripts or opening tabs
@@ -79,8 +99,9 @@ mock of the Messages API: settings and connection test, Origin rule, a full scri
 (screenshot → read page → fill + click by ref → read text), closing and reopening the panel
 mid-task, permission approval, persistence, the overlay, the exact request contents (system
 prompt, tools, images, headers), a Docker sandbox task against a mock of the Sandboxes API
-(kit, scoped credentials, script run on the page, port, cleanup), and the general tools
-(web_fetch, dialogs, uploads, console). No real API calls. Set `CHROME_PATH` if Chrome isn't
+(kit and fallback, scoped credentials, script run on the page, port, cleanup), the general tools
+(web_fetch, dialogs, uploads, console), file sharing (CSV and `.xlsx` previews, download name),
+the model switcher with a 122-model catalog, and Regenerate. No real API calls. Set `CHROME_PATH` if Chrome isn't
 in a standard location.
 
 ## Limits
