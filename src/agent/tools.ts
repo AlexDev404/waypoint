@@ -118,7 +118,7 @@ const schemas = {
     timeout_seconds: z.number().int().min(1).max(600).optional().describe("Give up after this many seconds (default 120, max 600)."),
   }),
   sandbox_write_file: z.object({
-    path: z.string().describe("Absolute path in the sandbox, e.g. /work/script.js. Parent directories are created."),
+    path: z.string().describe("Absolute path in the sandbox, e.g. /workspace/script.js (keep files you need again under /workspace, not /tmp). Parent directories are created."),
     content: z.string().describe("Full file contents."),
     executable: z.boolean().optional().describe("Make the file executable (chmod +x)."),
   }),
