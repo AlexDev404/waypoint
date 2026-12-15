@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { CheckCircle2Icon, Loader2Icon, PlugZapIcon, SaveIcon } from "lucide-react";
+import { BoxIcon, CheckCircle2Icon, ChevronRightIcon, Loader2Icon, PlugZapIcon, SaveIcon, Trash2Icon } from "lucide-react";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { deleteSandbox, describeSandboxError, makeDockerClient } from "@/sandbox/docker";
+import { sharedStore } from "@/sandbox/session";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -50,6 +53,10 @@ export function Options() {
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [testing, setTesting] = useState(false);
   const [origin, setOrigin] = useState<string | null>(null);
+  const [dockerStatus, setDockerStatus] = useState<string | null>(null);
+  const [dockerBusy, setDockerBusy] = useState(false);
+  const [sharedName, setSharedName] = useState<string | null>(null);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
 
   useEffect(() => {
     loadSettings().then((s) => {
@@ -57,6 +64,7 @@ export function Options() {
       setLoaded(true);
     });
     originRuleStatus().then(setOrigin);
+    sharedStore.load().then(setSharedName);
   }, []);
 
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setForm((f) => ({ ...f, [k]: v }));
@@ -93,6 +101,41 @@ export function Options() {
       toast.error(describeError(e));
     } finally {
       setTesting(false);
+    }
+  }
+
+  async function testDocker() {
+    if (!form.dockerId || !form.dockerPat) return toast.error("Enter your Docker ID and access token first.");
+    setDockerBusy(true);
+    setDockerStatus(null);
+    let client: ReturnType<typeof makeDockerClient> | null = null;
+    try {
+      client = makeDockerClient(form);
+      const page = await client.list({ pageSize: 50 });
+      const n = page.items.length;
+      setDockerStatus(`Connected. ${n === 0 ? "No sandboxes yet" : `${n}${page.nextPageToken ? "+" : ""} sandbox${n === 1 ? "" : "es"} on this account`}.`);
+      toast.success("Docker Sandboxes access works");
+    } catch (e) {
+      setDockerStatus(describeSandboxError(e));
+      toast.error(describeSandboxError(e));
+    } finally {
+      await client?.close().catch(() => {});
+      setDockerBusy(false);
+    }
+  }
+
+  async function deleteShared() {
+    if (!sharedName) return;
+    setDockerBusy(true);
+    try {
+      await deleteSandbox(makeDockerClient(form), sharedName);
+      await sharedStore.save(null);
+      setSharedName(null);
+      toast.success("Shared sandbox deleted");
+    } catch (e) {
+      toast.error(describeSandboxError(e));
+    } finally {
+      setDockerBusy(false);
     }
   }
 
@@ -178,12 +221,124 @@ export function Options() {
               <Input id="maxtok" type="number" min={1024} step={1024} value={form.maxTokens} onChange={(e) => set("maxTokens", Math.max(1024, Number(e.target.value) || 1024))} />
             </Field>
           </div>
+          <Field label="Web search" hint="Anthropic's server-side web_search tool. Auto: on with Anthropic's API, off for custom servers (some reject it).">
+            <Select value={form.webSearch} onValueChange={(v) => v && set("webSearch", v as Settings["webSearch"])}>
+              <SelectTrigger className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="auto">Auto</SelectItem>
+                <SelectItem value="on">On</SelectItem>
+                <SelectItem value="off">Off</SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
           <ToggleRow
             label="Adaptive thinking"
             hint="Sends thinking: adaptive (with summaries shown in the chat). Turn off for servers or models that reject it."
             checked={form.thinking}
             onChange={(v) => set("thinking", v)}
           />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <BoxIcon className="size-4" /> Docker sandboxes
+          </CardTitle>
+          <CardDescription>
+            Give the agent an isolated cloud Linux machine to write, test and run scripts. Uses Docker Sandboxes, billed to your Docker
+            subscription (Docker Agentic Platform).
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="grid gap-4">
+          <ToggleRow label="Enable sandboxes" hint="Adds sandbox tools for the agent. It asks before starting a sandbox unless you choose Act without asking." checked={form.sandboxEnabled} onChange={(v) => set("sandboxEnabled", v)} />
+          <div className="grid grid-cols-2 gap-4">
+            <Field label="Docker ID" htmlFor="dockerid">
+              <Input id="dockerid" autoComplete="off" value={form.dockerId} onChange={(e) => set("dockerId", e.target.value.trim())} />
+            </Field>
+            <Field label="Access token" htmlFor="dockerpat">
+              <Input id="dockerpat" type="password" autoComplete="off" placeholder="dckr_pat_…" value={form.dockerPat} onChange={(e) => set("dockerPat", e.target.value.trim())} />
+            </Field>
+          </div>
+          <p className="-mt-2 text-xs text-muted-foreground">
+            A Docker personal access token with <span className="font-medium text-foreground">Allow Cloud Sandboxes access</span> turned on. Stored only in this browser.
+          </p>
+          <div className="grid grid-cols-2 gap-4">
+            <Field label="Kit" htmlFor="sbxkit" hint="Docker sandbox kit and version, e.g. sbx/shell:3. Leave empty to use the image below.">
+              <Input id="sbxkit" value={form.sandboxKit} placeholder="sbx/shell:3" onChange={(e) => set("sandboxKit", e.target.value.trim())} />
+            </Field>
+            <Field label="Image (when no kit)" htmlFor="sbximg" hint="Any public image, e.g. ubuntu:24.04, node:22, python:3.13.">
+              <Input id="sbximg" value={form.sandboxImage} disabled={!!form.sandboxKit} onChange={(e) => set("sandboxImage", e.target.value.trim())} />
+            </Field>
+          </div>
+          <div className="grid grid-cols-2 gap-4">
+            <Field label="Size">
+              <Select value={form.sandboxSize} onValueChange={(v) => v && set("sandboxSize", v as Settings["sandboxSize"])}>
+                <SelectTrigger className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="micro">Micro (1 CPU, 2 GB)</SelectItem>
+                  <SelectItem value="small">Small (2 CPUs, 4 GB)</SelectItem>
+                  <SelectItem value="medium">Medium (4 CPUs, 8 GB)</SelectItem>
+                  <SelectItem value="large">Large (8 CPUs, 16 GB)</SelectItem>
+                </SelectContent>
+              </Select>
+            </Field>
+          </div>
+          <Field label="Sandbox per">
+            <Select value={form.sandboxScope} onValueChange={(v) => v && set("sandboxScope", v as Settings["sandboxScope"])}>
+              <SelectTrigger className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="chat">Each chat gets its own sandbox</SelectItem>
+                <SelectItem value="shared">One shared sandbox for all chats</SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
+          {form.sandboxScope === "chat" ? (
+            <ToggleRow
+              label="Delete after each task"
+              hint="Otherwise a chat's sandbox is kept (files and installed tools persist) until you delete the chat."
+              checked={form.sandboxDeleteAfterTask}
+              onChange={(v) => set("sandboxDeleteAfterTask", v)}
+            />
+          ) : (
+            <div className="flex items-center justify-between gap-4 rounded-lg border px-3 py-2 text-sm">
+              <span className="min-w-0 truncate text-muted-foreground">
+                {sharedName ? <>Shared sandbox: <code>{sharedName}</code></> : "No shared sandbox yet; it's created the first time the agent needs one."}
+              </span>
+              {sharedName && (
+                <Button size="sm" variant="outline" onClick={deleteShared} disabled={dockerBusy}>
+                  <Trash2Icon /> Delete
+                </Button>
+              )}
+            </div>
+          )}
+          <div className="flex flex-wrap items-center gap-3">
+            <Button variant="outline" onClick={testDocker} disabled={dockerBusy}>
+              {dockerBusy ? <Loader2Icon className="animate-spin" /> : <PlugZapIcon />} Test access
+            </Button>
+            {dockerStatus && <span className="text-sm text-muted-foreground">{dockerStatus}</span>}
+          </div>
+          <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
+            <CollapsibleTrigger className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
+              <ChevronRightIcon className={`size-3.5 transition-transform ${advancedOpen ? "rotate-90" : ""}`} /> Advanced
+            </CollapsibleTrigger>
+            <CollapsibleContent>
+              <div className="mt-3 grid gap-4">
+                <Field label="Sandboxes API base" htmlFor="sbxbase" hint="Blank: https://connect.docker.com/sandboxes">
+                  <Input id="sbxbase" value={form.sandboxApiBase} onChange={(e) => set("sandboxApiBase", e.target.value.trim())} />
+                </Field>
+                <Field label="Docker token URL" htmlFor="sbxtok" hint="Blank: Docker Hub's token exchange">
+                  <Input id="sbxtok" value={form.dockerTokenUrl} onChange={(e) => set("dockerTokenUrl", e.target.value.trim())} />
+                </Field>
+              </div>
+            </CollapsibleContent>
+          </Collapsible>
         </CardContent>
       </Card>
 

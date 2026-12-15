@@ -3,7 +3,9 @@
 // port named "panel" and only display state.
 import type Anthropic from "@anthropic-ai/sdk";
 import { describeError, makeClient } from "@/lib/anthropic";
-import { loadSettings, type PermissionMode } from "@/lib/settings";
+import { loadSettings, sandboxConfigured, type PermissionMode, type Settings } from "@/lib/settings";
+import { SandboxSession, sharedSession } from "@/sandbox/session";
+import { deleteSandbox, describeSandboxError, makeDockerClient } from "@/sandbox/docker";
 import { runAgent, type AgentEvents } from "@/agent/loop";
 import type { PermissionDecision, PlanRequest, ToolContext } from "@/agent/tools";
 import { setIndicator, TabSession } from "@/browser/page";
@@ -17,6 +19,8 @@ interface ChatRecord extends ChatView {
   history: Anthropic.MessageParam[];
   allowedDomains: string[];
   tabs: ReturnType<TabSession["toJSON"]> | null;
+  /** Per-chat Docker sandbox ("sandboxes/<uid>"), if one was created. */
+  sandboxName?: string | null;
 }
 
 interface Running {
@@ -148,6 +152,14 @@ async function startRun(rec: ChatRecord, text: string, tabId: number) {
 
   for (const t of await session.list()) await setIndicator(t.tabId, true);
 
+  // A sandbox misconfiguration shouldn't block the task: note it and continue without one.
+  let sandbox: SandboxSession | undefined;
+  try {
+    sandbox = sandboxFor(rec, settings);
+  } catch (e) {
+    addItem(rec, { id: uid(), role: "notice", tone: "error", text: `Docker sandbox unavailable: ${describeSandboxError(e)}` });
+  }
+
   const ctx: ToolContext = {
     tabs: session,
     get mode() {
@@ -155,6 +167,7 @@ async function startRun(rec: ChatRecord, text: string, tabId: number) {
     },
     allowedDomains: run.allowed,
     signal: run.controller.signal,
+    sandbox,
     setTodos: (todos) => {
       meta(rec, { todos });
       saveSoon(rec);
@@ -215,12 +228,28 @@ async function startRun(rec: ChatRecord, text: string, tabId: number) {
     updateKeepalive();
     rec.allowedDomains = [...run.allowed];
     rec.tabs = session.toJSON();
+    if (ctx.sandbox && settings.sandboxScope === "chat" && settings.sandboxDeleteAfterTask && rec.sandboxName) {
+      await ctx.sandbox.destroy().catch((e) => addItem(rec, { id: uid(), role: "notice", tone: "error", text: `Couldn't delete the sandbox: ${describeSandboxError(e)}` }));
+    }
     meta(rec, { status: "idle", permission: null, plan: null });
     await saveNow(rec);
     const ids = session.ids();
     for (const id of ids) await setIndicator(id, false);
     await detachTabs(ids);
   }
+}
+
+/** The sandbox session for a chat: shared, per-chat, or none. */
+function sandboxFor(rec: ChatRecord, s: Settings): SandboxSession | undefined {
+  if (!sandboxConfigured(s)) return undefined;
+  if (s.sandboxScope === "shared") return sharedSession(s);
+  return new SandboxSession(makeDockerClient(s), { kitRef: s.sandboxKit, imageRef: s.sandboxImage, size: s.sandboxSize, label: rec.id }, {
+    load: async () => rec.sandboxName ?? null,
+    save: async (name) => {
+      rec.sandboxName = name;
+      await saveNow(rec);
+    },
+  });
 }
 
 function newRecord(mode: PermissionMode): ChatRecord {
@@ -287,6 +316,12 @@ async function onPanelMessage(port: chrome.runtime.Port, msg: PanelToBg) {
       return;
     case "delete": {
       running.get(msg.chatId)?.controller.abort();
+      // A per-chat sandbox goes with its chat (the shared one is managed in Settings).
+      const doomed = await getChat(msg.chatId);
+      if (doomed?.sandboxName) {
+        const s = await loadSettings();
+        if (s.dockerId && s.dockerPat) deleteSandbox(makeDockerClient(s), doomed.sandboxName).catch(() => {});
+      }
       cache.delete(msg.chatId);
       const list = (await index()).filter((c) => c.id !== msg.chatId);
       await chrome.storage.local.set({ [INDEX_KEY]: list });

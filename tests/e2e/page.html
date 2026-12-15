@@ -13,6 +13,9 @@
       <div id="note" contenteditable="true" aria-label="Note" style="border:1px solid #ccc;min-height:20px"></div>
       <button id="submit" type="button" onclick="document.getElementById('status').textContent = 'Order placed for ' + document.getElementById('email').value">Submit order</button>
     </form>
+    <button id="danger" type="button" onclick="document.getElementById('status').textContent = confirm('Delete everything?') ? 'confirmed' : 'cancelled'">Ask to confirm</button>
+    <label for="upload">Attachment</label>
+    <input id="upload" type="file" onchange="document.getElementById('status').textContent = 'uploaded ' + this.files[0].name + ' ' + this.files[0].size" />
     <p id="status">No order yet</p>
     <div style="display:none"><button>Hidden button</button></div>
     <div id="host"></div>

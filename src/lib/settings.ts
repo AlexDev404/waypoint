@@ -1,5 +1,6 @@
 export type Effort = "default" | "low" | "medium" | "high" | "xhigh" | "max";
 export type PermissionMode = "ask" | "auto";
+export type SandboxSize = "micro" | "small" | "medium" | "large";
 
 export interface Settings {
   apiKey: string;
@@ -14,6 +15,23 @@ export interface Settings {
   includeExplicitPermissionsPrompt: boolean;
   includeToolUsagePrompt: boolean;
   customInstructions: string;
+  /** Anthropic server-side web search. "auto": on for Anthropic's API, off for custom servers. */
+  webSearch: "auto" | "on" | "off";
+  /** Docker cloud sandboxes for running scripts. */
+  sandboxEnabled: boolean;
+  dockerId: string;
+  dockerPat: string;
+  /** Kit reference such as "sbx/shell:3"; empty to use sandboxImage instead. */
+  sandboxKit: string;
+  sandboxImage: string;
+  sandboxSize: SandboxSize;
+  /** "chat": each chat gets its own sandbox. "shared": one sandbox for all chats. */
+  sandboxScope: "chat" | "shared";
+  /** Per-chat sandboxes only: delete when each task ends (otherwise when the chat is deleted). */
+  sandboxDeleteAfterTask: boolean;
+  /** Advanced: API addresses (defaults are Docker's servers). */
+  sandboxApiBase: string;
+  dockerTokenUrl: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -27,7 +45,26 @@ export const DEFAULT_SETTINGS: Settings = {
   includeExplicitPermissionsPrompt: true,
   includeToolUsagePrompt: false,
   customInstructions: "",
+  webSearch: "auto",
+  sandboxEnabled: false,
+  dockerId: "",
+  dockerPat: "",
+  sandboxKit: "sbx/shell:3",
+  sandboxImage: "ubuntu:24.04",
+  sandboxSize: "small",
+  sandboxScope: "chat",
+  sandboxDeleteAfterTask: false,
+  sandboxApiBase: "",
+  dockerTokenUrl: "",
 };
+
+export function webSearchEnabled(s: Settings): boolean {
+  return s.webSearch === "on" || (s.webSearch === "auto" && !s.baseUrl);
+}
+
+export function sandboxConfigured(s: Settings): boolean {
+  return s.sandboxEnabled && !!s.dockerId && !!s.dockerPat;
+}
 
 export const SETTINGS_KEY = "settings";
 const KEY = SETTINGS_KEY;

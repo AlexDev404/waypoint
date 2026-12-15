@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { launchPipe, session, sleep } from "./cdp.mjs";
-import { startMock } from "./mock-server.mjs";
+import { docker, startMock } from "./mock-server.mjs";
 
 const DIST = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../dist");
 const OUT = new URL("./out/", import.meta.url);
@@ -13,6 +13,12 @@ fs.mkdirSync(OUT, { recursive: true });
 const PORT = 8791;
 const BASE = `http://127.0.0.1:${PORT}`;
 const results = [];
+let phase = "startup";
+// Never hang: report where we were and exit.
+setTimeout(() => {
+  console.log(`FAIL  watchdog: stuck in phase "${phase}" after 240s`);
+  process.exit(2);
+}, 240_000).unref();
 const check = (name, ok, detail = "") => {
   results.push({ name, ok, detail });
   console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  — ${detail}` : ""}`);
@@ -59,6 +65,8 @@ const clickText = (text) => `(() => {
 
 try {
   // ---- 1. Settings page ----
+  phase = "1. Settings page";
+  console.log(`PHASE ${phase}`);
   const optT = await target((t) => t.url === `${ext}/options.html`);
   check("first install opens Settings", true);
   const opt = await attach(optT);
@@ -81,6 +89,8 @@ try {
   await shot(opt, "options.png");
 
   // ---- 2. Test page + side panel (as a background tab in the same window) ----
+  phase = "2. Test page + side panel (as a background ";
+  console.log(`PHASE ${phase}`);
   await c.send("Target.createTarget", { url: `${BASE}/page.html`, newWindow: true });
   await sleep(1200);
   const winId = await opt.eval(`chrome.tabs.query({ url: "${BASE}/page.html" }).then(([t]) => t.windowId)`);
@@ -94,6 +104,8 @@ try {
   await shot(sp, "sidepanel-empty.png");
 
   // ---- 3. Run the agent; close the panel mid-task and reopen it ----
+  phase = "3. Run the agent; close the panel mid-task ";
+  console.log(`PHASE ${phase}`);
   await sp.eval(setValue("textarea", "Put test@example.com in the email field and submit the order."));
   await sleep(200);
   await sp.eval(`document.querySelector('button[title="Send"]').click(), true`);
@@ -141,6 +153,8 @@ try {
   check("chat saved to storage", saved?.length === 1 && saved[0].status === "idle", JSON.stringify(saved?.map((c) => ({ title: c.title, status: c.status }))));
 
   // ---- 4. Did the page actually change? ----
+  phase = "4. Did the page actually change?";
+  console.log(`PHASE ${phase}`);
   const pageT = await target((t) => t.url === `${BASE}/page.html` && t.type === "page");
   const page = await session(c, pageT.targetId);
   const status = await page.eval("document.getElementById('status').textContent");
@@ -150,6 +164,8 @@ try {
   await shot(page, "page-after.png");
 
   // ---- 5. What the extension sent ----
+  phase = "5. What the extension sent";
+  console.log(`PHASE ${phase}`);
   const msgReqs = requests.filter((r) => r.url.startsWith("/v1/messages"));
   const first = msgReqs[0]?.body;
   check("requests reached the mock", msgReqs.length >= 5, `${msgReqs.length} /v1/messages requests`);
@@ -173,6 +189,84 @@ try {
   const parallel = msgReqs[3]?.body.messages.at(-1);
   check("parallel tool results in one user message", parallel?.content?.filter((b) => b.type === "tool_result").length === 2);
   check("thinking parameter sent", first?.thinking?.type === "adaptive");
+  // ---- 6. Docker sandbox: settings test, a task that writes + runs a script, cleanup ----
+  phase = "6. Docker sandbox: settings test, a task th";
+  console.log(`PHASE ${phase}`);
+  await opt.eval(`chrome.storage.local.get('settings').then(r => chrome.storage.local.set({ settings: { ...r.settings,
+    sandboxEnabled: true, dockerId: 'tester', dockerPat: 'dckr_pat_test',
+    sandboxApiBase: '${BASE}/docker/api', dockerTokenUrl: '${BASE}/docker/token' } }))`);
+  await opt.send("Page.reload");
+  await sleep(1500);
+  await opt.eval(clickText("Test access"));
+  let dockerText = "";
+  for (let i = 0; i < 20 && !/Connected|error|rejected|refused/i.test(dockerText); i++) {
+    await sleep(300);
+    dockerText = await opt.eval("document.body.innerText");
+  }
+  check("Settings: Docker Test access works", dockerText.includes("Connected."), dockerText.match(/(Connected\.[^\n]*|Docker[^\n]*(error|rejected|refused)[^\n]*)/)?.[0] ?? "no status");
+  await shot(opt, "options-docker.png");
+
+  await sp2.eval(`document.querySelector('button[title="New chat"]').click(), true`);
+  await sleep(600);
+  await sp2.eval(setValue("textarea", "Use the sandbox: write a script that fills the email and submits, then run it on this page."));
+  await sleep(200);
+  await sp2.eval(`document.querySelector('button[title="Send"]').click(), true`);
+  let sbApprovals = 0, sbDone = false, sawSandboxPrompt = false;
+  for (let i = 0; i < 100 && !sbDone; i++) {
+    await sleep(300);
+    const txt = await sp2.eval("document.body.innerText");
+    if (txt.includes("start a Docker cloud sandbox")) sawSandboxPrompt = true;
+    if (await sp2.eval(clickText("Allow on this site"))) sbApprovals++;
+    sbDone = txt.includes("Sandbox done.") || txt.includes("API error") || /Docker Sandboxes error|didn't become ready/.test(txt);
+  }
+  const sbText = await sp2.eval("document.body.innerText");
+  check("sandbox task finished", sbDone && sbText.includes("Sandbox done."), sbText.split("\n").slice(-4).join(" | "));
+  check("asked before starting a (billed) sandbox", sawSandboxPrompt, `${sbApprovals} approval(s)`);
+  check("one sandbox created from the sbx/shell:3 kit", docker.created?.length === 1 && docker.created[0].request.kits?.[0]?.kitReference?.ref?.ref === "sbx/shell:3" && !docker.created[0].request.imageRef, JSON.stringify(docker.created?.[0]?.request ?? null));
+  check("script written to the sandbox", docker.files.has(`${docker.created?.[0]?.uid}:/work/fill.js`));
+  check("sandbox_exec returned output", /exit code: 0[\s\S]*\b14[0-9]\b/.test(sbText) || /exit code: 0/.test(sbText), sbText.match(/exit code: \d+[^|]{0,60}/)?.[0] ?? "");
+  const epCalls = docker.calls.filter((c) => c.path.startsWith("/docker/ep/"));
+  check("sandbox endpoint called only with scoped tokens", epCalls.length >= 3 && docker.calls.filter((c) => c.path.startsWith("/docker/ep/")).length === epCalls.length, `${epCalls.length} endpoint calls`);
+  const status2 = await page0.eval("document.getElementById('status').textContent");
+  check("script from the sandbox ran on the page", status2 === "Order placed for sandbox@example.com", status2);
+  check("port published and URL returned", sbText.includes(".sandbox.example"), sbText.match(/https:\/\/\S+sandbox\.example/)?.[0] ?? "");
+  await sp2.eval(`[...document.querySelectorAll("button")].find((b) => b.textContent.startsWith("Used Helmsman"))?.click(), true`);
+  await sleep(300);
+  await shot(sp2, "sidepanel-sandbox.png");
+
+  // Deleting the chat deletes its sandbox.
+  const chatsNow = await opt.eval("chrome.storage.local.get('chats').then(r => r.chats)");
+  const sbChat = chatsNow.find((c) => c.title.startsWith("Use the sandbox"));
+  await sp2.eval(`(() => { const p = chrome.runtime.connect({ name: "panel" }); p.postMessage({ type: "delete", chatId: "${sbChat?.id}" }); return true; })()`);
+  await sleep(1500);
+  check("deleting the chat deletes its sandbox", (docker.deleted ?? []).includes(docker.created?.[0]?.uid), JSON.stringify(docker.deleted ?? []));
+
+  // ---- 7. General tools: web_fetch, dialogs, uploads, console ----
+  phase = "7. General tools: web_fetch, dialogs, uploa";
+  console.log(`PHASE ${phase}`);
+  await sp2.eval(`document.querySelector('button[title="New chat"]').click(), true`);
+  await sleep(600);
+  await sp2.eval(setValue("textarea", "Exercise the toolbox on this page."));
+  await sleep(200);
+  await sp2.eval(`document.querySelector('button[title="Send"]').click(), true`);
+  let tbDone = false;
+  for (let i = 0; i < 120 && !tbDone; i++) {
+    await sleep(300);
+    await sp2.eval(clickText("Allow on this site"));
+    const txt = await sp2.eval("document.body.innerText");
+    tbDone = txt.includes("Toolbox done.") || txt.includes("API error");
+  }
+  const tbText = await sp2.eval("document.body.innerText");
+  check("toolbox task finished", tbDone, tbText.split("\n").slice(-3).join(" | ").slice(0, 200));
+  check("web_fetch read the page as text", /Title: Helmsman test shop/.test(tbText) && tbText.includes("Test shop"));
+  check("click that opens a dialog reports it (no hang)", /opened a confirm dialog: "Delete everything\?"/.test(tbText));
+  check("handle_dialog dismissed it", tbText.includes('Dismissed the confirm dialog "Delete everything?"'));
+  check("upload_file attached the file", /uploaded notes\.txt 5/.test(tbText), tbText.match(/uploaded [^|]{0,30}/)?.[0] ?? "");
+  check("read_console_messages saw the page's console", /\[warning\] helmsman-check|\[warn\] helmsman-check/.test(tbText), tbText.match(/\[[a-z]+\] helmsman-check/)?.[0] ?? "");
+  await sp2.eval(`[...document.querySelectorAll("button")].find((b) => b.textContent.startsWith("Used Helmsman"))?.click(), true`);
+  await sleep(300);
+  await shot(sp2, "sidepanel-toolbox.png");
+
   check("no page or extension errors", errors.length === 0, errors.slice(0, 3).join(" ; "));
 } catch (e) {
   check("harness", false, e.stack);

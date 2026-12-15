@@ -1,7 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
-import type { Settings } from "@/lib/settings";
+import { webSearchEnabled, type Settings } from "@/lib/settings";
 import { buildSystem } from "./system";
-import { TOOLS, runTool, type ToolContext, type ToolOutput } from "./tools";
+import { runTool, toolDefinitions, type ToolContext, type ToolOutput } from "./tools";
 
 export interface ToolCallView {
   id: string;
@@ -47,7 +47,8 @@ function summarize(out: ToolOutput): { summary: string; image?: string } {
 
 /** Manual streaming tool-use loop (human-in-the-loop permissions need the manual form). */
 export async function runAgent({ client, settings, model, history, ctx, events }: RunOptions): Promise<void> {
-  const system = buildSystem(settings, model);
+  const system = buildSystem(settings, model, { sandbox: !!ctx.sandbox, webSearch: webSearchEnabled(settings) });
+  const tools = toolDefinitions({ sandbox: !!ctx.sandbox, webSearch: webSearchEnabled(settings) });
   let lastTabContext = await ctx.tabs.context();
   let retries = 0;
   let truncations = 0;
@@ -68,7 +69,7 @@ export async function runAgent({ client, settings, model, history, ctx, events }
         model,
         max_tokens: settings.maxTokens,
         system,
-        tools: TOOLS,
+        tools,
         messages: history,
         ...(settings.thinking ? { thinking: { type: "adaptive", display: "summarized" } } : {}),
         ...(settings.effort !== "default" ? { output_config: { effort: settings.effort } } : {}),

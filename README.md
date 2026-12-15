@@ -30,13 +30,30 @@ blocks. Used sections: `chrome_ext_system_prompt` (required; `{{currentDateTime}
 in Settings), `chrome_ext_custom_tool_prompts` (`update_plan` and `TodoWrite` descriptions) and
 `crochet_chips` (suggestion chips per site). The generated JSON is gitignored.
 
+## Docker sandboxes (optional)
+
+Give the agent an isolated cloud Linux machine for writing, testing and running code, via
+[Docker Sandboxes](https://docs.docker.com/ai/sandboxes-api/get-started/) (billed to your Docker
+Agentic Platform subscription). In Settings → **Docker sandboxes**: enable it, enter your Docker
+ID and a personal access token with **Allow Cloud Sandboxes access**, and click **Test access**.
+
+- **Kit** defaults to `sbx/shell:3` (the shell kit); clear it to use a plain image instead.
+- **Sandbox per**: each chat gets its own sandbox (deleted with the chat, or after each task),
+  or one shared sandbox for all chats (delete it from Settings).
+- The agent asks before starting a sandbox unless you choose "Act without asking".
+
+Tools it gets: `sandbox_exec`, `sandbox_write_file`, `sandbox_read_file`, `sandbox_expose_port`,
+plus `sandbox_path` (run a sandbox script on a page), `save_to_sandbox_path` (send page data into
+the sandbox) and `upload_file` from sandbox files. Uses the official `@docker/sandboxes` SDK,
+whose browser/worker build runs in the extension's service worker.
+
 ## How it works
 
 | Piece | Where | What |
 |---|---|---|
 | Chat host | `src/background/host.ts` | Runs the agent and stores chats in the **service worker**, so tasks keep going when the panel closes and chats survive restarts (last 50 kept). Panels connect over a port and only display state. |
 | Agent loop | `src/agent/loop.ts` | Manual streaming tool-use loop: streams text/thinking, runs tools, returns all results in one message, adds `<system-reminder>` tab context when tabs change, handles refusal / max_tokens / cancel. |
-| Tools | `src/agent/tools.ts` | `computer`, `navigate`, `read_page`, `find`, `get_page_text`, `form_input`, `tabs_context`, `tabs_create`, `javascript_tool`, `update_plan`, `TodoWrite`. Inputs are Zod schemas (also the JSON Schema sent to the API) and are validated before running. |
+| Tools | `src/agent/tools.ts` | Browser: `computer`, `navigate`, `read_page`, `find`, `get_page_text`, `form_input`, `upload_file`, `handle_dialog`, `javascript_tool`, `read_console_messages`. Tabs: `tabs_context`, `tabs_create`, `tabs_close`. Web: `web_fetch`, server-side `web_search` (Auto/On/Off). Planning: `update_plan`, `TodoWrite`. Sandbox tools when enabled. Inputs are Zod schemas (also the JSON Schema sent to the API) and are validated before running. |
 | Browser engine | `src/browser/cdp.ts` | Chrome DevTools Protocol via `chrome.debugger`: screenshots (scaled so coordinates map back exactly), real mouse/keyboard/scroll input, JavaScript unaffected by page CSP. |
 | Page side | `src/content/content.ts` | Accessibility tree with stable `ref_N` IDs, element search, page text, form filling, and the working overlay (vignette, animated pointer with click ripple, Stop pill), hidden during screenshots. |
 | UI | `src/sidepanel`, `src/options` | Chat with a "Used Helmsman (N actions)" log, activity spinner, permission and plan cards, todo list, chat history, settings. |
@@ -60,8 +77,10 @@ npm run build && npm run test:e2e
 Loads `dist/` into a throwaway headless Chrome profile and drives the real UI against a local
 mock of the Messages API: settings and connection test, Origin rule, a full scripted task
 (screenshot → read page → fill + click by ref → read text), closing and reopening the panel
-mid-task, permission approval, persistence, the overlay, and the exact request contents
-(system prompt, tools, images, headers). No real API calls. Set `CHROME_PATH` if Chrome isn't
+mid-task, permission approval, persistence, the overlay, the exact request contents (system
+prompt, tools, images, headers), a Docker sandbox task against a mock of the Sandboxes API
+(kit, scoped credentials, script run on the page, port, cleanup), and the general tools
+(web_fetch, dialogs, uploads, console). No real API calls. Set `CHROME_PATH` if Chrome isn't
 in a standard location.
 
 ## Limits

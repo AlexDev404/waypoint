@@ -66,9 +66,19 @@ function toolLabels(c: ToolCallView): { done: React.ReactNode; active: string } 
     case "find": return { done: <>Found {strong(`"${i.query}"`)}</>, active: "Searching the page" };
     case "form_input": return { done: "Filled in a field", active: "Filling in a field" };
     case "tabs_context": return { done: "Checked tabs", active: "Checking tabs" };
-    case "javascript_tool": return { done: "Ran a script", active: "Running a script" };
+    case "javascript_tool": return i.sandbox_path ? { done: <>Ran {strong(String(i.sandbox_path))} on the page</>, active: "Running a script" } : { done: "Ran a script", active: "Running a script" };
     case "update_plan": return { done: "Proposed a plan", active: "Planning" };
     case "TodoWrite": return { done: "Updated tasks", active: "Updating tasks" };
+    case "sandbox_exec": return { done: <>Ran {strong(`\`${String(i.command ?? "").slice(0, 48)}${String(i.command ?? "").length > 48 ? "…" : ""}\``)} in sandbox</>, active: "Running in sandbox" };
+    case "sandbox_write_file": return { done: <>Wrote {strong(String(i.path ?? ""))}</>, active: "Writing a file" };
+    case "sandbox_read_file": return { done: <>Read {strong(String(i.path ?? ""))}</>, active: "Reading a file" };
+    case "sandbox_expose_port": return { done: <>Published port {strong(String(i.port ?? ""))}</>, active: "Publishing a port" };
+    case "web_fetch": return { done: <>Fetched {strong(host(i.url))}</>, active: `Fetching ${host(i.url)}` };
+    case "web_search": return { done: <>Searched {strong(`"${String(i.query ?? "")}"`)}</>, active: "Searching the web" };
+    case "tabs_close": return { done: "Closed a tab", active: "Closing a tab" };
+    case "upload_file": return { done: <>Attached {strong(String(i.file_name ?? "a file"))}</>, active: "Attaching a file" };
+    case "handle_dialog": return { done: i.action === "accept" ? "Accepted a dialog" : "Dismissed a dialog", active: "Handling a dialog" };
+    case "read_console_messages": return { done: "Read the console", active: "Reading the console" };
   }
   return { done: c.name, active: c.name };
 }

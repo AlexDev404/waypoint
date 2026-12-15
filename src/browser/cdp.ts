@@ -5,8 +5,85 @@ const PROTOCOL = "1.3";
 const attached = new Set<number>();
 
 chrome.debugger.onDetach.addListener((source) => {
-  if (source.tabId !== undefined) attached.delete(source.tabId);
+  if (source.tabId !== undefined) {
+    attached.delete(source.tabId);
+    dialogs.delete(source.tabId);
+  }
 });
+
+// ---------- dialogs and console, captured while attached ----------
+
+export interface OpenDialog { type: string; message: string; defaultPrompt?: string; url?: string }
+export interface ConsoleEntry { level: string; text: string; url?: string; time: number }
+
+const dialogs = new Map<number, OpenDialog>();
+const consoleLogs = new Map<number, ConsoleEntry[]>();
+const MAX_CONSOLE = 500;
+
+function pushConsole(tabId: number, entry: ConsoleEntry) {
+  const list = consoleLogs.get(tabId) ?? [];
+  list.push(entry);
+  if (list.length > MAX_CONSOLE) list.splice(0, list.length - MAX_CONSOLE);
+  consoleLogs.set(tabId, list);
+}
+
+const fmtArg = (a: { type: string; value?: unknown; description?: string; unserializableValue?: string }) =>
+  a.value !== undefined ? (typeof a.value === "string" ? a.value : JSON.stringify(a.value)) : (a.unserializableValue ?? a.description ?? a.type);
+
+chrome.debugger.onEvent.addListener((source, method, params) => {
+  const tabId = source.tabId;
+  if (tabId === undefined) return;
+  const p = params as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+  if (method === "Page.javascriptDialogOpening") dialogs.set(tabId, { type: p.type, message: p.message, defaultPrompt: p.defaultPrompt, url: p.url });
+  else if (method === "Page.javascriptDialogClosed") dialogs.delete(tabId);
+  else if (method === "Runtime.consoleAPICalled") pushConsole(tabId, { level: p.type, text: (p.args ?? []).map(fmtArg).join(" "), url: p.stackTrace?.callFrames?.[0]?.url, time: Date.now() });
+  else if (method === "Runtime.exceptionThrown") pushConsole(tabId, { level: "exception", text: p.exceptionDetails?.exception?.description ?? p.exceptionDetails?.text ?? "Uncaught exception", url: p.exceptionDetails?.url, time: Date.now() });
+  else if (method === "Log.entryAdded") pushConsole(tabId, { level: p.entry?.level ?? "log", text: p.entry?.text ?? "", url: p.entry?.url, time: Date.now() });
+});
+
+/** Resolve when p settles or a dialog opens in the tab (a dialog blocks the page, so p may never settle). */
+async function unlessDialog<T>(tabId: number, p: Promise<T>): Promise<T | undefined> {
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const opened = new Promise<undefined>((resolve) => {
+    timer = setInterval(() => dialogs.has(tabId) && resolve(undefined), 100);
+  });
+  try {
+    return await Promise.race([p, opened]);
+  } finally {
+    clearInterval(timer);
+  }
+}
+
+export function openDialog(tabId: number): OpenDialog | undefined {
+  return dialogs.get(tabId);
+}
+
+export async function handleDialog(tabId: number, accept: boolean, promptText?: string): Promise<void> {
+  await send(tabId, "Page.handleJavaScriptDialog", { accept, ...(promptText !== undefined ? { promptText } : {}) });
+  dialogs.delete(tabId);
+}
+
+/** Starts capturing console output for the tab (attaches the debugger if needed). */
+export async function watchConsole(tabId: number): Promise<void> {
+  await attach(tabId);
+}
+
+export function consoleMessages(tabId: number, opts: { pattern?: string; onlyErrors?: boolean; limit?: number; clear?: boolean } = {}): ConsoleEntry[] {
+  let list = consoleLogs.get(tabId) ?? [];
+  if (opts.onlyErrors) list = list.filter((e) => ["error", "exception", "assert"].includes(e.level));
+  if (opts.pattern) {
+    let re: RegExp;
+    try {
+      re = new RegExp(opts.pattern, "i");
+    } catch {
+      re = new RegExp(opts.pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+    }
+    list = list.filter((e) => re.test(e.text));
+  }
+  const out = list.slice(-(opts.limit ?? 100));
+  if (opts.clear) consoleLogs.delete(tabId);
+  return out;
+}
 
 export function isControllableUrl(url: string | undefined): boolean {
   if (!url) return true; // about:blank / new tab while loading
@@ -24,6 +101,10 @@ async function attach(tabId: number): Promise<void> {
     if (!String(e).includes("Already attached")) throw e;
   }
   attached.add(tabId);
+  // Track dialogs and console output for this tab while we're attached.
+  await chrome.debugger.sendCommand({ tabId }, "Page.enable").catch(() => {});
+  await chrome.debugger.sendCommand({ tabId }, "Runtime.enable").catch(() => {});
+  await chrome.debugger.sendCommand({ tabId }, "Log.enable").catch(() => {});
 }
 
 export async function send<T = unknown>(tabId: number, method: string, params?: object): Promise<T> {
@@ -142,8 +223,10 @@ export async function click(tabId: number, x: number, y: number, opts: { button?
   const modifiers = modifierMask(opts.modifiers);
   await mouseMove(tabId, x, y);
   for (let i = 1; i <= count; i++) {
-    await send(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x, y, button, clickCount: i, modifiers });
-    await send(tabId, "Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button, clickCount: i, modifiers });
+    await unlessDialog(tabId, send(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x, y, button, clickCount: i, modifiers }));
+    if (dialogs.has(tabId)) return;
+    await unlessDialog(tabId, send(tabId, "Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button, clickCount: i, modifiers }));
+    if (dialogs.has(tabId)) return;
   }
 }
 
@@ -242,7 +325,11 @@ export async function pressChord(tabId: number, chord: string): Promise<void> {
 
 /** Space-separated key sequence: "ctrl+a Backspace Enter". */
 export async function pressKeys(tabId: number, sequence: string, repeat = 1): Promise<void> {
-  for (let r = 0; r < repeat; r++) for (const chord of sequence.split(/\s+/).filter(Boolean)) await pressChord(tabId, chord);
+  for (let r = 0; r < repeat; r++)
+    for (const chord of sequence.split(/\s+/).filter(Boolean)) {
+      await unlessDialog(tabId, pressChord(tabId, chord));
+      if (dialogs.has(tabId)) return;
+    }
 }
 
 export async function typeText(tabId: number, text: string): Promise<void> {
@@ -257,11 +344,16 @@ export async function typeText(tabId: number, text: string): Promise<void> {
 // ---------- javascript ----------
 
 export async function evaluate(tabId: number, code: string): Promise<string> {
-  const res = await send<{ result: { type: string; value?: unknown; description?: string }; exceptionDetails?: { text: string; exception?: { description?: string } } }>(
+  const pending = send<{ result: { type: string; value?: unknown; description?: string }; exceptionDetails?: { text: string; exception?: { description?: string } } }>(
     tabId,
     "Runtime.evaluate",
     { expression: `(async () => { ${code} \n})()`, awaitPromise: true, returnByValue: true, userGesture: true, timeout: 30000 },
   );
+  const res = await unlessDialog(tabId, pending);
+  if (!res) {
+    const d = dialogs.get(tabId)!;
+    return `The script opened a ${d.type} dialog ("${d.message}") and is paused until it's handled. Use handle_dialog.`;
+  }
   if (res.exceptionDetails) throw new Error(res.exceptionDetails.exception?.description ?? res.exceptionDetails.text);
   const v = res.result.value;
   if (v === undefined) return res.result.description ?? "undefined";

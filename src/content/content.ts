@@ -279,6 +279,21 @@ function refCenter(ref: string): { x: number; y: number } {
   return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
 }
 
+function setFiles(ref: string, name: string, base64: string, mime: string): string {
+  const el = byRef(ref);
+  const input = el instanceof HTMLInputElement && el.type === "file" ? el : el.querySelector?.('input[type="file"]');
+  if (!(input instanceof HTMLInputElement)) throw new Error(`${ref} is not a file input. Find the <input type="file"> (it may be hidden near the upload button).`);
+  const bin = atob(base64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const dt = new DataTransfer();
+  dt.items.add(new File([bytes], name, { type: mime || "application/octet-stream" }));
+  input.files = dt.files;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+  return `Attached ${name} (${bytes.length} bytes) to ${ref}.`;
+}
+
 function scrollToRef(ref: string): string {
   byRef(ref).scrollIntoView({ block: "center", inline: "center", behavior: "instant" as ScrollBehavior });
   return `Scrolled ${ref} into view.`;
@@ -380,5 +395,5 @@ function pointerTo(x: number, y: number, ripple = false): Promise<void> {
 }
 
 (globalThis as unknown as { __helmsman: unknown }).__helmsman = {
-  readPage, find, pageText, formInput, refCenter, scrollToRef, indicator, overlayVisible, pointerTo,
+  readPage, find, pageText, formInput, refCenter, scrollToRef, indicator, overlayVisible, pointerTo, setFiles,
 };

@@ -26,7 +26,25 @@ function fill(template: string, vars: Record<string, string>): string {
   return template.replace(/\{\{(\w+)\}\}/g, (all, k: string) => vars[k] ?? all);
 }
 
-export function buildSystem(settings: Settings, model: string): Anthropic.TextBlockParam[] {
+const CAPABILITIES_PROMPT = (o: { sandbox: boolean; webSearch: boolean }) => `<helmsman_capabilities>
+Your tools cover most of what a person can do in a browser, so work out how to do a task before deciding it can't be done:
+- Pages: read_page / find / get_page_text to understand them; computer for real mouse, keyboard, scrolling and screenshots; form_input for fields; upload_file to attach files; handle_dialog for alert/confirm/prompt dialogs.
+- Scripts: javascript_tool runs any JavaScript in the page (not blocked by the page's CSP) and returns its result; use it for data extraction, bulk edits, and controls that are awkward to click. read_console_messages shows the page's console output and errors for debugging.
+- Web: web_fetch reads any URL as text without opening a tab${o.webSearch ? "; web_search searches the web" : ""}. Use them for research and documentation instead of browsing when you don't need to interact with the page.
+- Tabs: tabs_context, tabs_create, navigate and tabs_close; work across several tabs at once when it helps.${o.sandbox ? `
+- Code: you have a Docker cloud sandbox (an isolated Linux machine). See docker_sandbox below.` : ""}
+If something genuinely isn't possible with these tools, say exactly what is missing and offer the closest alternative.
+</helmsman_capabilities>`;
+
+const SANDBOX_PROMPT = `<docker_sandbox>
+You have a Docker cloud sandbox: an isolated Linux machine with a shell and internet access, separate from the user's computer and browser. Treat it as your workspace for code.
+- sandbox_exec runs shell commands (install packages, run scripts, tests, data processing); sandbox_write_file / sandbox_read_file manage files; sandbox_expose_port publishes a server so you can open it in a tab.
+- Build and test scripts here, then run browser scripts on a page with javascript_tool's sandbox_path. Move large page data into the sandbox with save_to_sandbox_path (on javascript_tool and get_page_text) rather than through the conversation, and attach sandbox files to pages with upload_file.
+- Files and installed tools persist in the sandbox between messages.
+- Sandbox time is billed to the user's Docker subscription, so don't leave long-running processes going without a reason, and only put the user's private data (passwords, cookies, personal information) in it when the task needs it.
+</docker_sandbox>`;
+
+export function buildSystem(settings: Settings, model: string, opts: { sandbox?: boolean; webSearch?: boolean } = {}): Anthropic.TextBlockParam[] {
   const mac = isMac();
   const vars = {
     // Date only: a timestamp would change every request and defeat prompt caching.
@@ -44,6 +62,8 @@ export function buildSystem(settings: Settings, model: string): Anthropic.TextBl
   ];
   if (settings.includeExplicitPermissionsPrompt && P.explicitPermissionsPrompt) blocks.push(P.explicitPermissionsPrompt);
   if (settings.includeToolUsagePrompt && P.toolUsagePrompt) blocks.push(P.toolUsagePrompt);
+  blocks.push(CAPABILITIES_PROMPT({ sandbox: !!opts.sandbox, webSearch: !!opts.webSearch }));
+  if (opts.sandbox) blocks.push(SANDBOX_PROMPT);
 
   const out: Anthropic.TextBlockParam[] = blocks.map((text) => ({ type: "text", text }));
   // Everything above is stable for the day: cache it. Custom instructions follow, uncached.

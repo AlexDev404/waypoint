@@ -3,6 +3,8 @@ import { z } from "zod";
 import prompts from "@/prompts/prompts.json";
 import * as cdp from "@/browser/cdp";
 import { callPage, movePointer, waitForLoad, withOverlayHidden, type TabSession } from "@/browser/page";
+import type { SandboxSession } from "@/sandbox/session";
+import { describeSandboxError, exposePort } from "@/sandbox/docker";
 
 // ---------- shared types ----------
 
@@ -37,6 +39,8 @@ export interface ToolContext {
   askPlanApproval(plan: PlanRequest): Promise<boolean>;
   setTodos(todos: TodoItem[]): void;
   signal: AbortSignal;
+  /** Docker sandbox for running code; absent when sandboxes are off or not configured. */
+  sandbox?: SandboxSession;
 }
 
 export type ToolOutput = string | Anthropic.ToolResultBlockParam["content"];
@@ -87,6 +91,7 @@ const schemas = {
   get_page_text: z.object({
     tabId,
     max_chars: z.number().int().min(1000).optional().describe("Truncate output at this many characters (default 50000)."),
+    save_to_sandbox_path: z.string().optional().describe("Write the full text to this file in the Docker sandbox instead of returning it (for large pages you'll process with a script)."),
   }),
   form_input: z.object({
     ref: z.string().describe("Element reference from read_page/find."),
@@ -98,8 +103,54 @@ const schemas = {
     url: z.string().optional().describe("Optional URL to open; omitted opens an empty tab."),
   }),
   javascript_tool: z.object({
-    code: z.string().describe("JavaScript run in the page as the body of an async function; use `return` to send back a value (JSON-serializable)."),
+    code: z.string().optional().describe("JavaScript run in the page as the body of an async function; use `return` to send back a value (JSON-serializable)."),
+    sandbox_path: z.string().optional().describe("Instead of code: path of a script file in the Docker sandbox to run in the page (same async-function-body rules)."),
+    save_to_sandbox_path: z.string().optional().describe("Write the script's result to this file in the Docker sandbox instead of returning it (for large data)."),
     tabId,
+  }),
+  sandbox_exec: z.object({
+    command: z.string().describe("Shell command, run with `sh -c` in the sandbox (Linux)."),
+    working_dir: z.string().optional().describe("Directory to run in. Default: the image's working directory."),
+    timeout_seconds: z.number().int().min(1).max(600).optional().describe("Give up after this many seconds (default 120, max 600)."),
+  }),
+  sandbox_write_file: z.object({
+    path: z.string().describe("Absolute path in the sandbox, e.g. /work/script.js. Parent directories are created."),
+    content: z.string().describe("Full file contents."),
+    executable: z.boolean().optional().describe("Make the file executable (chmod +x)."),
+  }),
+  sandbox_read_file: z.object({
+    path: z.string().describe("Absolute path in the sandbox."),
+    max_chars: z.number().int().min(100).optional().describe("Truncate at this many characters (default 50000)."),
+  }),
+  sandbox_expose_port: z.object({
+    port: z.number().int().min(1).max(65535).describe("Port a server in the sandbox is listening on."),
+  }),
+  web_fetch: z.object({
+    url: z.string().describe("http(s) URL to fetch."),
+    max_chars: z.number().int().min(500).optional().describe("Truncate at this many characters (default 40000)."),
+  }),
+  tabs_close: z.object({
+    tabId: z.number().int().describe("Tab to close (from tabs_context)."),
+  }),
+  upload_file: z.object({
+    ref: z.string().describe("Ref of the file input (or an element containing it) from read_page/find."),
+    file_name: z.string().describe("File name the page will see, e.g. report.csv."),
+    content: z.string().optional().describe("Text content of the file."),
+    sandbox_path: z.string().optional().describe("Instead of content: a file in the Docker sandbox (binary files work)."),
+    mime_type: z.string().optional().describe("MIME type, e.g. text/csv, image/png. Guessed from the name if omitted."),
+    tabId,
+  }),
+  handle_dialog: z.object({
+    action: z.enum(["accept", "dismiss"]).describe("accept = OK, dismiss = Cancel."),
+    prompt_text: z.string().optional().describe("Text to enter for a prompt() dialog."),
+    tabId,
+  }),
+  read_console_messages: z.object({
+    tabId,
+    pattern: z.string().optional().describe("Only messages matching this regular expression."),
+    only_errors: z.boolean().optional().describe("Only errors and uncaught exceptions."),
+    limit: z.number().int().min(1).max(500).optional().describe("Most recent N messages (default 100)."),
+    clear: z.boolean().optional().describe("Clear the captured messages after reading."),
   }),
   update_plan: z.object({
     summary: z.string().describe(pd("update_plan", "summary", "Brief overview of the plan.")),
@@ -137,7 +188,17 @@ const descriptions: Record<ToolName, string> = {
   tabs_context: "List the tabs in this chat's tab group with their IDs, titles and URLs, and which one the user started in.",
   tabs_create: "Open a new tab in this chat's tab group. Returns its tab ID.",
   javascript_tool:
-    "Run JavaScript in the page (main world, not blocked by the page's Content Security Policy). The code is the body of an async function; `return` a JSON-serializable value. Use for reading data, dropdowns and anything awkward with clicks.",
+    "Run JavaScript in the page (main world, not blocked by the page's Content Security Policy). The code is the body of an async function; `return` a JSON-serializable value. Use for reading data, dropdowns and anything awkward with clicks. With a Docker sandbox, pass sandbox_path to run a script file you wrote there.",
+  sandbox_exec:
+    "Run a shell command in your Docker cloud sandbox (an isolated Linux machine, separate from the user's computer and browser). Use it to install tools, write and test scripts, process data or run servers. Returns the exit code, stdout and stderr.",
+  sandbox_write_file: "Create or overwrite a file in the Docker sandbox.",
+  sandbox_read_file: "Read a text file from the Docker sandbox.",
+  sandbox_expose_port: "Publish a port of a server running in the Docker sandbox and get a public URL for it, which you can open in a browser tab with navigate.",
+  web_fetch: "Fetch a URL directly (without a tab) and return its readable text: HTML is reduced to text, JSON and plain text are returned as-is. Good for docs, APIs and reading pages you don't need to interact with. No cookies are sent.",
+  tabs_close: "Close a tab in this chat's tab group.",
+  upload_file: "Attach a file to a file-upload field on the page, from text content or a file in the Docker sandbox.",
+  handle_dialog: "Accept or dismiss a JavaScript alert/confirm/prompt dialog that is blocking the page. Tools report when one is open.",
+  read_console_messages: "Read the tab's console output and uncaught errors (captured from when Helmsman first worked in the tab). Useful for debugging scripts you run in the page.",
   update_plan: promptTools.update_plan?.description ?? "Present a plan to the user for approval before proceeding.",
   TodoWrite: promptTools.TodoWrite?.description ?? "Create and update a task list for multi-step work.",
 };
@@ -147,11 +208,16 @@ function inputSchema(s: z.ZodType): Anthropic.Tool.InputSchema {
   return rest as Anthropic.Tool.InputSchema;
 }
 
-export const TOOLS: Anthropic.Tool[] = (Object.keys(schemas) as ToolName[]).map((name) => ({
-  name,
-  description: descriptions[name],
-  input_schema: inputSchema(schemas[name]),
-}));
+const SANDBOX_TOOLS = new Set<ToolName>(["sandbox_exec", "sandbox_write_file", "sandbox_read_file", "sandbox_expose_port"]);
+
+/** Tool definitions sent to the model: sandbox tools only with a sandbox; optional server-side web search. */
+export function toolDefinitions(opts: { sandbox: boolean; webSearch: boolean }): Anthropic.ToolUnion[] {
+  const tools: Anthropic.ToolUnion[] = (Object.keys(schemas) as ToolName[])
+    .filter((name) => opts.sandbox || !SANDBOX_TOOLS.has(name))
+    .map((name) => ({ name, description: descriptions[name], input_schema: inputSchema(schemas[name]) }));
+  if (opts.webSearch) tools.push({ type: "web_search_20260318", name: "web_search", max_uses: 8 } as unknown as Anthropic.ToolUnion);
+  return tools;
+}
 
 // ---------- helpers ----------
 
@@ -163,14 +229,60 @@ function hostOf(url: string): string {
   }
 }
 
-async function resolveTab(ctx: ToolContext, id: number | undefined): Promise<chrome.tabs.Tab> {
+async function resolveTab(ctx: ToolContext, id: number | undefined, opts: { allowDialog?: boolean } = {}): Promise<chrome.tabs.Tab> {
   const tabIdv = id ?? ctx.tabs.initialTabId;
   if (!ctx.tabs.has(tabIdv)) throw new Error(`Tab ${tabIdv} isn't in this chat's tab group. Call tabs_context to see the available tabs.`);
+  let tab: chrome.tabs.Tab;
   try {
-    return await chrome.tabs.get(tabIdv);
+    tab = await chrome.tabs.get(tabIdv);
   } catch {
     throw new Error(`Tab ${tabIdv} was closed. Call tabs_context to see the available tabs.`);
   }
+  const dialog = cdp.openDialog(tabIdv);
+  if (dialog && !opts.allowDialog) throw new Error(`A ${dialog.type} dialog is open in tab ${tabIdv}: "${dialog.message}". The page is paused until it's handled; use handle_dialog.`);
+  return tab;
+}
+
+/** After an action, mention a dialog it opened. */
+function withDialogNote(tabId: number, text: string): string {
+  const d = cdp.openDialog(tabId);
+  return d ? `${text}\nThis opened a ${d.type} dialog: "${d.message}". Use handle_dialog to respond.` : text;
+}
+
+const MIME: Record<string, string> = {
+  txt: "text/plain", csv: "text/csv", json: "application/json", html: "text/html", md: "text/markdown", xml: "application/xml",
+  pdf: "application/pdf", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml",
+  zip: "application/zip", js: "text/javascript", py: "text/x-python",
+};
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+function htmlToText(html: string): { title: string; text: string } {
+  const title = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]?.trim() ?? "";
+  const text = html
+    .replace(/<(script|style|noscript|svg|template|head)[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<\/(p|div|section|article|li|tr|h[1-6]|pre|blockquote|header|footer)>|<br\s*\/?>/gi, "\n")
+    .replace(/<li[^>]*>/gi, "\n- ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_m, d: string) => String.fromCodePoint(Number(d)))
+    .replace(/[ \t\f\v]+/g, " ")
+    .replace(/ *\n */g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return { title, text };
+}
+
+async function saveToSandbox(ctx: ToolContext, path: string, text: string): Promise<string> {
+  const sbx = await sandboxFor(ctx);
+  const dir = path.replace(/\/[^/]*$/, "");
+  if (dir) await sbx.run(["mkdir", "-p", dir]);
+  await sbx.files.write(path, text);
+  return `Saved ${text.length} characters to ${path} in the sandbox. Preview:\n${text.slice(0, 400)}${text.length > 400 ? "…" : ""}`;
 }
 
 async function permit(ctx: ToolContext, tool: string, action: string, domain: string): Promise<void> {
@@ -181,6 +293,19 @@ async function permit(ctx: ToolContext, tool: string, action: string, domain: st
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+const SANDBOX_DOMAIN = "Docker Sandboxes";
+
+/** The chat's sandbox, asking first (in ask mode) before one is created and billed. */
+async function sandboxFor(ctx: ToolContext) {
+  if (!ctx.sandbox) throw new Error("No Docker sandbox is set up. The user can enable one in Helmsman's Settings.");
+  if (!(await ctx.sandbox.exists())) await permit(ctx, "sandbox", "start a Docker cloud sandbox (billed to your Docker subscription)", SANDBOX_DOMAIN);
+  try {
+    return await ctx.sandbox.get();
+  } catch (e) {
+    throw new Error(describeSandboxError(e));
+  }
+}
 const truncate = (s: string, max: number) => (s.length > max ? s.slice(0, max) + `\n…[truncated at ${max} of ${s.length} characters]` : s);
 
 function image(shot: cdp.Screenshot, note: string): Anthropic.ToolResultBlockParam["content"] {
@@ -246,7 +371,9 @@ export async function runTool(name: string, rawInput: unknown, ctx: ToolContext)
 
     case "get_page_text": {
       const tab = await resolveTab(ctx, input.tabId as number | undefined);
-      return truncate(await callPage(tab.id!, "pageText"), (input.max_chars as number | undefined) ?? 50000);
+      const text = await callPage(tab.id!, "pageText");
+      if (input.save_to_sandbox_path) return saveToSandbox(ctx, input.save_to_sandbox_path as string, text);
+      return truncate(text, (input.max_chars as number | undefined) ?? 50000);
     }
 
     case "form_input": {
@@ -257,8 +384,52 @@ export async function runTool(name: string, rawInput: unknown, ctx: ToolContext)
 
     case "javascript_tool": {
       const tab = await resolveTab(ctx, input.tabId as number | undefined);
-      await permit(ctx, name, "run JavaScript on the page", hostOf(tab.url ?? ""));
-      return truncate(await cdp.evaluate(tab.id!, input.code as string), 50000);
+      let code = input.code as string | undefined;
+      const path = input.sandbox_path as string | undefined;
+      if (!code && !path) throw new Error("javascript_tool needs code or sandbox_path.");
+      if (path) {
+        const sbx = await sandboxFor(ctx);
+        code = await sbx.files.read(path, { encoding: "utf8", maxBytes: 2_000_000 });
+      }
+      await permit(ctx, name, path ? `run the sandbox script ${path} on the page` : "run JavaScript on the page", hostOf(tab.url ?? ""));
+      const result = await cdp.evaluate(tab.id!, code!);
+      if (input.save_to_sandbox_path) return saveToSandbox(ctx, input.save_to_sandbox_path as string, result);
+      return withDialogNote(tab.id!, truncate(result, 50000));
+    }
+
+    case "sandbox_exec": {
+      const sbx = await sandboxFor(ctx);
+      const r = await sbx.run(["sh", "-c", input.command as string], input.working_dir ? { workingDir: input.working_dir as string } : undefined, {
+        timeoutMs: ((input.timeout_seconds as number | undefined) ?? 120) * 1000,
+        signal: ctx.signal,
+      });
+      return [
+        `exit code: ${r.exitCode}${r.incomplete ? " (output truncated by the sandbox)" : ""}`,
+        `--- stdout ---\n${truncate(r.stdout, 30000) || "(empty)"}`,
+        `--- stderr ---\n${truncate(r.stderr, 15000) || "(empty)"}`,
+      ].join("\n");
+    }
+
+    case "sandbox_write_file": {
+      const sbx = await sandboxFor(ctx);
+      const path = input.path as string;
+      const dir = path.replace(/\/[^/]*$/, "");
+      if (dir) await sbx.run(["mkdir", "-p", dir]);
+      await sbx.files.write(path, input.content as string);
+      if (input.executable) await sbx.run(["chmod", "+x", path]);
+      return `Wrote ${(input.content as string).length} characters to ${path}${input.executable ? " (executable)" : ""}.`;
+    }
+
+    case "sandbox_read_file": {
+      const sbx = await sandboxFor(ctx);
+      const text = await sbx.files.read(input.path as string, { encoding: "utf8", maxBytes: 4_000_000 });
+      return truncate(text, (input.max_chars as number | undefined) ?? 50000);
+    }
+
+    case "sandbox_expose_port": {
+      const sbx = await sandboxFor(ctx);
+      const url = await exposePort(sbx, input.port as number);
+      return `Port ${input.port} is published at ${url}\nOpen it in a tab with navigate if you need to see or test it.`;
     }
 
     case "update_plan": {
@@ -273,6 +444,65 @@ export async function runTool(name: string, rawInput: unknown, ctx: ToolContext)
       if (!ok) return "The user did not approve this plan. Ask what they would like to change.";
       for (const s of plan.sitesToVisit) ctx.allowedDomains.add(hostOf(/^[a-z]+:/i.test(s) ? s : `https://${s}`));
       return "The user approved the plan. Actions on the listed sites are allowed for this chat. Proceed.";
+    }
+
+    case "web_fetch": {
+      const url = input.url as string;
+      if (!/^https?:\/\//i.test(url)) throw new Error("web_fetch needs an http(s) URL.");
+      const res = await fetch(url, { credentials: "omit", redirect: "follow", signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(30_000)]) });
+      const type = res.headers.get("content-type") ?? "";
+      const raw = await res.text();
+      const max = (input.max_chars as number | undefined) ?? 40000;
+      if (/html|xml/i.test(type) && !/json/i.test(type)) {
+        const { title, text } = htmlToText(raw);
+        return `URL: ${res.url}\nStatus: ${res.status}\nTitle: ${title}\n\n${truncate(text, max)}`;
+      }
+      return `URL: ${res.url}\nStatus: ${res.status}\nContent-Type: ${type}\n\n${truncate(raw, max)}`;
+    }
+
+    case "tabs_close": {
+      const id = input.tabId as number;
+      if (!ctx.tabs.has(id)) throw new Error(`Tab ${id} isn't in this chat's tab group.`);
+      await chrome.tabs.remove(id).catch(() => {});
+      return `Closed tab ${id}.\n${await ctx.tabs.context()}`;
+    }
+
+    case "upload_file": {
+      const tab = await resolveTab(ctx, input.tabId as number | undefined);
+      const fileName = input.file_name as string;
+      let base64: string;
+      if (input.sandbox_path) {
+        const sbx = await sandboxFor(ctx);
+        base64 = bytesToBase64(await sbx.files.read(input.sandbox_path as string, { maxBytes: 25_000_000 }));
+      } else if (typeof input.content === "string") {
+        base64 = bytesToBase64(new TextEncoder().encode(input.content as string));
+      } else throw new Error("upload_file needs content or sandbox_path.");
+      const mime = (input.mime_type as string | undefined) ?? MIME[fileName.split(".").pop()?.toLowerCase() ?? ""] ?? "application/octet-stream";
+      await permit(ctx, name, `attach ${fileName} to an upload field`, hostOf(tab.url ?? ""));
+      return callPage(tab.id!, "setFiles", input.ref as string, fileName, base64, mime);
+    }
+
+    case "handle_dialog": {
+      const tab = await resolveTab(ctx, input.tabId as number | undefined, { allowDialog: true });
+      const dialog = cdp.openDialog(tab.id!);
+      if (!dialog) return "No dialog is open in that tab.";
+      const accept = input.action === "accept";
+      if (accept && dialog.type !== "alert") await permit(ctx, name, `click OK on the dialog "${dialog.message.slice(0, 80)}"`, hostOf(tab.url ?? ""));
+      await cdp.handleDialog(tab.id!, accept, input.prompt_text as string | undefined);
+      return `${accept ? "Accepted" : "Dismissed"} the ${dialog.type} dialog "${dialog.message}".`;
+    }
+
+    case "read_console_messages": {
+      const tab = await resolveTab(ctx, input.tabId as number | undefined, { allowDialog: true });
+      await cdp.watchConsole(tab.id!);
+      const entries = cdp.consoleMessages(tab.id!, {
+        pattern: input.pattern as string | undefined,
+        onlyErrors: input.only_errors as boolean | undefined,
+        limit: input.limit as number | undefined,
+        clear: input.clear as boolean | undefined,
+      });
+      if (!entries.length) return "No console messages captured yet (capture starts when Helmsman first works in the tab; reload the page to see load-time messages).";
+      return truncate(entries.map((e) => `[${e.level}] ${e.text}${e.url ? `  (${e.url.split("/").pop()})` : ""}`).join("\n"), 30000);
     }
 
     case "TodoWrite": {
@@ -343,7 +573,7 @@ async function computer(input: Record<string, unknown>, ctx: ToolContext): Promi
       const count = action === "double_click" ? 2 : action === "triple_click" ? 3 : 1;
       await cdp.click(id, p.x, p.y, { button: action === "right_click" ? "right" : "left", count, modifiers: input.modifiers as string | undefined });
       await sleep(400);
-      return `${action.replace("_", " ")} at ${where()} done.`;
+      return withDialogNote(id, `${action.replace("_", " ")} at ${where()} done.`);
     }
     case "left_click_drag": {
       const start = input.start_coordinate as [number, number] | undefined;
@@ -371,7 +601,7 @@ async function computer(input: Record<string, unknown>, ctx: ToolContext): Promi
       await permit(ctx, "computer", `press ${text}`, domain);
       await cdp.pressKeys(id, text, (input.repeat as number | undefined) ?? 1);
       await sleep(250);
-      return `Pressed ${text}${(input.repeat as number | undefined) ? ` ×${input.repeat}` : ""}.`;
+      return withDialogNote(id, `Pressed ${text}${(input.repeat as number | undefined) ? ` ×${input.repeat}` : ""}.`);
     }
   }
   throw new Error(`Unknown computer action "${action}".`);

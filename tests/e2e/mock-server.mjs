@@ -3,8 +3,119 @@
 import http from "node:http";
 import fs from "node:fs";
 
+// ---------- Docker Sandboxes mock (shapes from the Docker Sandboxes OpenAPI v1 spec) ----------
+const b64url = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+const jwt = (sub, ttl = 3600) => `${b64url({ alg: "none", typ: "JWT" })}.${b64url({ sub, exp: Math.floor(Date.now() / 1000) + ttl })}.sig`;
+export const docker = { sandboxes: new Map(), files: new Map(), calls: [] };
+
+function sandboxResource(base, uid, status = "running") {
+  return {
+    name: `sandboxes/${uid}`, uid, displayName: `helmsman-${uid.slice(0, 6)}`,
+    core: {
+      status, etag: `"${uid}-1"`, imageRef: "ubuntu:24.04", resources: { cpus: 2, memoryMib: "4096" },
+      endpoint: {
+        uri: `${base}/docker/ep/${uid}`, protocol: "http", credentialAudience: `aud-${uid}`,
+        sandbox: `sandboxes/${uid}`, sandboxUid: uid, apiVersion: "v1",
+        capabilities: ["exec", "readFile", "writeFile", "stat", "list", "mkdir"],
+        authentication: { scheme: "scopedBearer", credentialTransports: ["authorizationHeader"] },
+      },
+      ports: [],
+    },
+  };
+}
+
+function handleDocker(req, res, body, base) {
+  const url = new URL(req.url, base);
+  const auth = req.headers.authorization ?? "";
+  const json = (code, obj, headers = {}) => {
+    res.writeHead(code, { "content-type": "application/json", ...headers });
+    res.end(obj === undefined ? "" : JSON.stringify(obj));
+  };
+  docker.calls.push({ method: req.method, path: url.pathname + url.search, auth: auth.slice(7, 7 + 40), origin: req.headers.origin ?? null, type: req.headers["content-type"] ?? null, body: body.slice(0, 300) });
+  // Token exchange (Docker Hub /v2/auth/token)
+  if (url.pathname === "/docker/token" && req.method === "POST") {
+    const { identifier, secret } = JSON.parse(body || "{}");
+    if (identifier !== "tester" || secret !== "dckr_pat_test") return json(401, { detail: "incorrect username or password" });
+    return json(200, { access_token: jwt("mgmt:tester") });
+  }
+  // Management API
+  let m;
+  if (url.pathname.startsWith("/docker/api/")) {
+    if (!auth.includes(b64url({ alg: "none", typ: "JWT" }))) return json(401, { code: "unauthenticated", message: "missing token" });
+    const path = url.pathname.slice("/docker/api".length);
+    if (path === "/v1/sandboxes" && req.method === "GET") return json(200, { sandboxes: [...docker.sandboxes.values()], nextPageToken: "" });
+    if (path === "/v1/sandboxes" && req.method === "POST") {
+      const uid = `sbx${Math.random().toString(16).slice(2, 10)}`;
+      const r = sandboxResource(base, uid);
+      docker.sandboxes.set(uid, r);
+      docker.created = (docker.created ?? []).concat({ uid, request: JSON.parse(body || "{}") });
+      return json(201, r, { etag: r.core.etag });
+    }
+    if ((m = path.match(/^\/v1\/sandboxes\/([^/]+)$/))) {
+      const r = docker.sandboxes.get(m[1]);
+      if (!r) return json(404, { code: "not_found", message: "sandbox not found" });
+      if (req.method === "GET") return json(200, r, { etag: r.core.etag });
+      if (req.method === "DELETE") {
+        docker.sandboxes.delete(m[1]);
+        docker.deleted = (docker.deleted ?? []).concat(m[1]);
+        res.writeHead(204);
+        return res.end();
+      }
+    }
+    if ((m = path.match(/^\/v1\/sandboxes\/([^/]+)\/renew-timeout$/))) return json(200, docker.sandboxes.get(m[1]));
+    if ((m = path.match(/^\/v1\/sandboxes\/([^/]+)\/endpoint-credentials$/))) {
+      const { permissions = [] } = JSON.parse(body || "{}");
+      return json(200, { token: jwt(`scoped:${m[1]}:${permissions.join(",")}`, 300), expireTime: new Date(Date.now() + 300_000).toISOString(), permissions, sandbox: `sandboxes/${m[1]}`, audience: `aud-${m[1]}` });
+    }
+    if ((m = path.match(/^\/v1\/sandboxes\/([^/]+)\/ports$/)) && req.method === "POST") {
+      const { port } = JSON.parse(body || "{}");
+      const p = { number: port.number, protocol: "tcp", url: `https://${m[1]}-${port.number}.sandbox.example`, name: `sandboxes/${m[1]}/ports/${port.number}`, etag: `"p1"` };
+      docker.sandboxes.get(m[1])?.core.ports.push({ number: p.number, url: p.url });
+      return json(201, p);
+    }
+    return json(404, { code: "not_found", message: `mock: no route ${req.method} ${path}` });
+  }
+  // Sandbox endpoint (processes, files): requires a scoped credential, never the management token
+  if ((m = url.pathname.match(/^\/docker\/ep\/([^/]+)(\/v1\/.*)$/))) {
+    const [, uid, path] = m;
+    const claims = auth.split(".")[1] ? JSON.parse(Buffer.from(auth.split(".")[1], "base64url").toString()) : {};
+    if (!String(claims.sub ?? "").startsWith(`scoped:${uid}`)) return json(403, { code: "permission_denied", message: "a scoped endpoint credential is required" });
+    const fsKey = (p) => `${uid}:${p}`;
+    if (path === "/v1/processes/exec" && req.method === "POST") {
+      const { cmd = [] } = JSON.parse(body || "{}");
+      let stdout = "", stderr = "", exitCode = 0;
+      if (cmd[0] === "mkdir" || cmd[0] === "chmod") stdout = "";
+      else if (cmd[0] === "sh" && cmd[1] === "-c") {
+        const c = cmd[2];
+        const wc = c.match(/^wc -c < (\S+)$/);
+        if (wc) {
+          const f = docker.files.get(fsKey(wc[1]));
+          if (f) stdout = `${f.length}\n`; else { stderr = `sh: ${wc[1]}: No such file\n`; exitCode = 1; }
+        } else stdout = `ran: ${c}\n`;
+      } else { stderr = `unknown command ${cmd[0]}`; exitCode = 127; }
+      return json(200, { exitCode, stdout: Buffer.from(stdout).toString("base64"), stderr: Buffer.from(stderr).toString("base64"), incomplete: false });
+    }
+    if (path === "/v1/files/content") {
+      const fp = url.searchParams.get("path");
+      if (req.method === "PUT") {
+        docker.files.set(fsKey(fp), Buffer.from(body));
+        return json(200, { info: { path: fp, size: String(Buffer.byteLength(body)), mode: 420 } });
+      }
+      if (req.method === "GET") {
+        const f = docker.files.get(fsKey(fp));
+        if (!f) return json(404, { code: "not_found", message: "no such file" });
+        res.writeHead(200, { "content-type": "application/octet-stream" });
+        return res.end(f);
+      }
+    }
+    return json(404, { code: "not_found", message: `mock endpoint: no route ${req.method} ${path}` });
+  }
+  return null;
+}
+
 export function startMock(port, logFile) {
   const requests = [];
+  const base = `http://127.0.0.1:${port}`;
   const sse = (res, events) => {
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", "access-control-allow-origin": "*" });
     for (const [type, data] of events) res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
@@ -35,6 +146,9 @@ export function startMock(port, logFile) {
     let body = "";
     req.on("data", (c) => (body += c));
     req.on("end", () => {
+      if (req.url.startsWith("/docker/")) {
+        if (handleDocker(req, res, body, base) !== null) return;
+      }
       const entry = { method: req.method, url: req.url, origin: req.headers.origin ?? null, apiKey: req.headers["x-api-key"] ?? null, headers: req.headers, body: body ? JSON.parse(body) : null };
       requests.push(entry);
       fs.writeFileSync(logFile, JSON.stringify(requests, null, 2));
@@ -51,6 +165,33 @@ export function startMock(port, logFile) {
         const results = msgs.filter((m) => m.role === "user" && Array.isArray(m.content)).flatMap((m) => m.content.filter((b) => b.type === "tool_result"));
         const step = results.length;
         const textOf = (r) => (typeof r.content === "string" ? r.content : (r.content ?? []).filter((b) => b.type === "text").map((b) => b.text).join(""));
+        const firstUser = msgs.find((m) => m.role === "user");
+        const firstText = typeof firstUser.content === "string" ? firstUser.content : firstUser.content.filter((b) => b.type === "text").map((b) => b.text).join("");
+        if (firstText.includes("toolbox")) {
+          const tree = results[1] ? textOf(results[1]) : "";
+          const confirmRef = tree.match(/button "Ask to confirm" \[(ref_\d+)\]/)?.[1] ?? "ref_missing";
+          const uploadRef = tree.match(/button "Attachment" \[(ref_\d+)\]/)?.[1] ?? tree.match(/\[(ref_\d+)\][^\n]*\n?[^\n]*Attachment/)?.[1] ?? "ref_missing";
+          const steps = [
+            [{ type: "tool_use", id: "tb_0", name: "web_fetch", input: { url: `${base}/page.html` } }],
+            [{ type: "tool_use", id: "tb_1", name: "read_page", input: { filter: "interactive" } }],
+            [{ type: "tool_use", id: "tb_2", name: "computer", input: { action: "left_click", ref: confirmRef } }],
+            [{ type: "tool_use", id: "tb_3", name: "handle_dialog", input: { action: "dismiss" } }],
+            [{ type: "tool_use", id: "tb_4", name: "upload_file", input: { ref: uploadRef, file_name: "notes.txt", content: "hello" } }],
+            [{ type: "tool_use", id: "tb_5", name: "javascript_tool", input: { code: "console.warn('helmsman-check'); return document.getElementById('status').textContent;" } }],
+            [{ type: "tool_use", id: "tb_6", name: "read_console_messages", input: { pattern: "helmsman-check" } }],
+          ];
+          if (step < steps.length) return sse(res, message(steps[step], "tool_use"));
+          return sse(res, message([{ type: "text", text: `**Toolbox done.** ${results.map((r) => textOf(r).replace(/\s+/g, " ").slice(0, 160)).join(" || ")}` }], "end_turn"));
+        }
+        if (firstText.includes("sandbox")) {
+          const SCRIPT = "document.getElementById('email').value = 'sandbox@example.com';\ndocument.getElementById('submit').click();\nreturn document.getElementById('status').textContent;";
+          if (step === 0) return sse(res, message([{ type: "text", text: "I'll write the script in the sandbox." }, { type: "tool_use", id: "sb_1", name: "sandbox_write_file", input: { path: "/work/fill.js", content: SCRIPT } }], "tool_use"));
+          if (step === 1) return sse(res, message([{ type: "tool_use", id: "sb_2", name: "sandbox_exec", input: { command: "wc -c < /work/fill.js" } }], "tool_use"));
+          if (step === 2) return sse(res, message([{ type: "tool_use", id: "sb_3", name: "javascript_tool", input: { sandbox_path: "/work/fill.js" } }], "tool_use"));
+          if (step === 3) return sse(res, message([{ type: "tool_use", id: "sb_4", name: "sandbox_expose_port", input: { port: 3000 } }], "tool_use"));
+          const out = results.map((r) => textOf(r)).join(" || ");
+          return sse(res, message([{ type: "text", text: `**Sandbox done.** ${out}` }], "end_turn"));
+        }
         if (step === 0) return sse(res, message([{ type: "text", text: "I'll take a look at the page first." }, { type: "tool_use", id: "tu_1", name: "computer", input: { action: "screenshot" } }], "tool_use"));
         if (step === 1) return sse(res, message([{ type: "tool_use", id: "tu_2", name: "read_page", input: { filter: "interactive" } }], "tool_use"));
         if (step === 2) {

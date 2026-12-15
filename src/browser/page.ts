@@ -11,6 +11,7 @@ type PageApi = {
   indicator(on: boolean): void;
   overlayVisible(visible: boolean): void;
   pointerTo(x: number, y: number, ripple?: boolean): Promise<void>;
+  setFiles(ref: string, name: string, base64: string, mime: string): string;
 };
 
 async function ensureInjected(tabId: number): Promise<void> {
