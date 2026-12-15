@@ -90,7 +90,7 @@ function toolLabels(c: ToolCallView): { done: React.ReactNode; active: string } 
 function Activity({ label }: { label: string }) {
   return (
     <div className="flex items-center gap-2 text-sm text-muted-foreground">
-      <CompassIcon className="size-4 animate-spin text-primary [animation-duration:2.2s]" />
+      <CompassIcon className="size-4 animate-spin text-brand [animation-duration:2.2s]" />
       <span className="animate-pulse">{label}…</span>
     </div>
   );
@@ -225,7 +225,7 @@ function FileCard({ file }: { file: SharedFile }) {
   return (
     <Card size="sm" className="overflow-hidden" data-file={file.name}>
       <CardHeader className="flex flex-row items-center gap-3">
-        <Icon className="size-5 shrink-0 text-primary" />
+        <Icon className="size-5 shrink-0 text-brand" />
         <div className="min-w-0 flex-1">
           <CardTitle className="truncate text-sm">{file.name}</CardTitle>
           <CardDescription className="truncate text-xs">{[file.description, formatSize(file.size)].filter(Boolean).join(" · ")}</CardDescription>

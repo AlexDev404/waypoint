@@ -8,7 +8,13 @@ import { fileURLToPath } from "node:url";
 const outDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../public/icons");
 fs.mkdirSync(outDir, { recursive: true });
 
-const BG = [217, 119, 87]; // warm orange tile
+// Waypoint's colors: a diagonal route from teal (start, top left) to violet (destination).
+const FROM = [20, 168, 154]; // #14A89A
+const TO = [106, 76, 230]; // #6A4CE6
+const bgAt = (x, y) => {
+  const t = Math.min(1, Math.max(0, (x + y + 2) / 4));
+  return FROM.map((c, i) => c + (TO[i] - c) * t);
+};
 const FG = [255, 255, 255];
 
 // Coverage of the map pin at a point in unit space (-1..1, y down). Returns true if inked.
@@ -55,6 +61,7 @@ function render(size) {
       const alpha = tileHits / n;
       const ink = tileHits ? inkHits / tileHits : 0;
       const o = (j * size + i) * 4;
+      const BG = bgAt(((i + 0.5) / size) * 2 - 1, ((j + 0.5) / size) * 2 - 1);
       for (let c = 0; c < 3; c++) px[o + c] = Math.round(BG[c] * (1 - ink) + FG[c] * ink);
       px[o + 3] = Math.round(alpha * 255);
     }

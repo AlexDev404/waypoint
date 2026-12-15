@@ -33,6 +33,9 @@
     --color-secondary: var(--secondary);
     --color-primary-foreground: var(--primary-foreground);
     --color-primary: var(--primary);
+    /* Waypoint teal and violet (icon gradient ends) */
+    --color-brand: #14a89a;
+    --color-brand-2: #6a4ce6;
     --color-popover-foreground: var(--popover-foreground);
     --color-popover: var(--popover);
     --color-card-foreground: var(--card-foreground);
