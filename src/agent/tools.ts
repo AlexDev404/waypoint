@@ -126,6 +126,9 @@ const schemas = {
     path: z.string().describe("Absolute path in the sandbox."),
     max_chars: z.number().int().min(100).optional().describe("Truncate at this many characters (default 50000)."),
   }),
+  view_image: z.object({
+    path: z.string().describe("Exact path of an image file in the Docker sandbox, e.g. /workspace/user_uploads/photo.jpg or /workspace/chart.png."),
+  }),
   sandbox_expose_port: z.object({
     port: z.number().int().min(1).max(65535).describe("Port a server in the sandbox is listening on."),
   }),
@@ -204,6 +207,8 @@ const descriptions: Record<ToolName, string> = {
     "Run a shell command in your Docker cloud sandbox (an isolated Linux machine, separate from the user's computer and browser). Use it to install tools, write and test scripts, process data or run servers. Returns the exit code, stdout and stderr.",
   sandbox_write_file: "Create or overwrite a file in the Docker sandbox.",
   sandbox_read_file: "Read a text file from the Docker sandbox.",
+  view_image:
+    "Look at an image file in the Docker sandbox: you receive the image itself. Use it for uploaded photos, screenshots and scans, and to check charts or images you generated. PNG, JPEG, GIF and WebP work directly; most other formats are converted; large images are scaled down to fit.",
   sandbox_expose_port: "Publish a port of a server running in the Docker sandbox and get a public URL for it, which you can open in a browser tab with navigate.",
   web_fetch: "Fetch a URL directly (without a tab) and return its readable text: HTML is reduced to text, JSON and plain text are returned as-is. Good for docs, APIs and reading pages you don't need to interact with. No cookies are sent.",
   share_file:
@@ -221,7 +226,7 @@ function inputSchema(s: z.ZodType): Anthropic.Tool.InputSchema {
   return rest as Anthropic.Tool.InputSchema;
 }
 
-const SANDBOX_TOOLS = new Set<ToolName>(["sandbox_exec", "sandbox_write_file", "sandbox_read_file", "sandbox_expose_port"]);
+const SANDBOX_TOOLS = new Set<ToolName>(["sandbox_exec", "sandbox_write_file", "sandbox_read_file", "sandbox_expose_port", "view_image"]);
 
 /** Tool definitions sent to the model: sandbox tools only with a sandbox; optional server-side web search. */
 export function toolDefinitions(opts: { sandbox: boolean; webSearch: boolean }): Anthropic.ToolUnion[] {
@@ -319,6 +324,60 @@ async function sandboxFor(ctx: ToolContext) {
   }
 }
 const truncate = (s: string, max: number) => (s.length > max ? s.slice(0, max) + `\n…[truncated at ${max} of ${s.length} characters]` : s);
+
+// ---------- view_image ----------
+
+const API_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+const MAX_EDGE = 1568; // longest side the API uses without downscaling
+const MAX_IMAGE_BYTES = 3_500_000; // stays under the API's 5 MB base64 limit per image
+
+function sniffImageType(b: Uint8Array): string | null {
+  if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return "image/png";
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
+  if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) return "image/gif";
+  if (b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) return "image/webp";
+  if (b[0] === 0x42 && b[1] === 0x4d) return "image/bmp";
+  if (b[0] === 0 && b[1] === 0 && b[2] === 1 && b[3] === 0) return "image/x-icon";
+  if ((b[0] === 0x49 && b[1] === 0x49) || (b[0] === 0x4d && b[1] === 0x4d)) return "image/tiff";
+  const head = new TextDecoder().decode(b.subarray(0, 256)).trimStart();
+  if (head.startsWith("<svg") || (head.startsWith("<?xml") && head.includes("<svg"))) return "image/svg+xml";
+  if (new TextDecoder().decode(b.subarray(4, 12)).includes("ftyphei") || new TextDecoder().decode(b.subarray(4, 12)).includes("ftypmif1")) return "image/heic";
+  return null;
+}
+
+/** An image file as API image content: passed through when it fits, else decoded, scaled and re-encoded. */
+async function imageForModel(bytes: Uint8Array, path: string): Promise<{ mediaType: string; base64: string; note: string }> {
+  const type = sniffImageType(bytes);
+  if (!type) throw new Error(`${path} doesn't look like an image file. Check it with \`file ${path}\` in the sandbox.`);
+  let bitmap: ImageBitmap | null = null;
+  try {
+    bitmap = await createImageBitmap(new Blob([bytes as Uint8Array<ArrayBuffer>], { type }));
+  } catch {
+    /* can't decode in the browser (e.g. SVG, TIFF, HEIC) */
+  }
+  if (!bitmap) {
+    if (API_IMAGE_TYPES.has(type) && bytes.length <= MAX_IMAGE_BYTES)
+      return { mediaType: type, base64: bytesToBase64(bytes), note: `${path} (${type}, ${(bytes.length / 1024).toFixed(0)} KB)` };
+    throw new Error(`Can't display ${path} (${type}) directly. Convert it to PNG in the sandbox first (e.g. with ImageMagick: convert in.ext out.png, or Python's Pillow), then view the PNG.`);
+  }
+  const { width, height } = bitmap;
+  const fits = Math.max(width, height) <= MAX_EDGE && bytes.length <= MAX_IMAGE_BYTES && API_IMAGE_TYPES.has(type);
+  if (fits) {
+    bitmap.close();
+    return { mediaType: type, base64: bytesToBase64(bytes), note: `${path} (${width}×${height}, ${type})` };
+  }
+  const scale = Math.min(1, MAX_EDGE / Math.max(width, height));
+  const w = Math.max(1, Math.round(width * scale)), h = Math.max(1, Math.round(height * scale));
+  const canvas = new OffscreenCanvas(w, h);
+  canvas.getContext("2d")!.drawImage(bitmap, 0, 0, w, h);
+  bitmap.close();
+  // PNG keeps sharp edges and transparency; fall back to JPEG if that's too big.
+  let blob = await canvas.convertToBlob({ type: "image/png" });
+  if (blob.size > MAX_IMAGE_BYTES) blob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.85 });
+  const resized = scale < 1 ? `, scaled from ${width}×${height} to ${w}×${h}` : "";
+  const converted = type === "image/gif" ? ", first frame" : !API_IMAGE_TYPES.has(type) ? `, converted from ${type}` : "";
+  return { mediaType: blob.type, base64: bytesToBase64(new Uint8Array(await blob.arrayBuffer())), note: `${path} (${width}×${height}${resized}${converted})` };
+}
 
 function image(shot: cdp.Screenshot, note: string): Anthropic.ToolResultBlockParam["content"] {
   return [
@@ -456,6 +515,17 @@ export async function runTool(name: string, rawInput: unknown, ctx: ToolContext)
       const sbx = await sandboxFor(ctx);
       const text = await sbx.files.read(await resolvePath(sbx, input.path as string), { encoding: "utf8", maxBytes: 4_000_000 });
       return truncate(text, (input.max_chars as number | undefined) ?? 50000);
+    }
+
+    case "view_image": {
+      const sbx = await sandboxFor(ctx);
+      const path = await resolvePath(sbx, input.path as string);
+      const bytes = await sbx.files.read(path, { maxBytes: 60_000_000 });
+      const img = await imageForModel(bytes, path);
+      return [
+        { type: "text", text: `Image: ${img.note}` },
+        { type: "image", source: { type: "base64", media_type: img.mediaType as "image/png", data: img.base64 } },
+      ];
     }
 
     case "sandbox_expose_port": {

@@ -9,7 +9,7 @@ const jwt = (sub, ttl = 3600) => `${b64url({ alg: "none", typ: "JWT" })}.${b64ur
 export const docker = { sandboxes: new Map(), files: new Map(), calls: [], globalFiles: new Map() };
 
 // A tiny but valid .xlsx (zip of the minimal OOXML parts), for preview tests.
-import { deflateRawSync, crc32 } from "node:zlib";
+import { deflateRawSync, deflateSync, crc32 } from "node:zlib";
 export function makeXlsx(rows) {
   const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
   const strings = [];
@@ -36,6 +36,23 @@ export function makeXlsx(rows) {
   end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(Object.keys(files).length, 8); end.writeUInt16LE(Object.keys(files).length, 10); end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(offset, 16);
   return Buffer.concat([...locals, cd, end]);
 }
+// Solid-color RGB PNG of any size, for view_image tests.
+function makePng(w, h) {
+  const row = Buffer.alloc(1 + w * 3);
+  for (let x = 0; x < w; x++) row.set([40, 90 + (x % 100), 60], 1 + x * 3);
+  const raw = Buffer.concat(Array.from({ length: h }, () => row));
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+    const td = Buffer.concat([Buffer.from(type), data]);
+    const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(td));
+    return Buffer.concat([len, td, crc]);
+  };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2;
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
+}
+docker.globalFiles.set("/workspace/small.png", makePng(64, 48));
+docker.globalFiles.set("/workspace/big.png", makePng(2400, 1600));
+docker.globalFiles.set("/workspace/logo.svg", Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>'));
 docker.globalFiles.set("/work/test.xlsx", makeXlsx([["Sender", "Subject", "Verdict"], ["Kraken", "Quick Pick", "Spam"]]));
 
 function sandboxResource(base, uid, status = "running") {
@@ -238,6 +255,10 @@ export function startMock(port, logFile) {
             [{ type: "tool_use", id: "tb_5", name: "javascript_tool", input: { code: "console.warn('waypoint-check'); return document.getElementById('status').textContent;" } }],
             [{ type: "tool_use", id: "tb_6", name: "read_console_messages", input: { pattern: "waypoint-check" } }],
             [{ type: "tool_use", id: "tb_9", name: "javascript_tool", input: { code: "await new Promise((r) => setTimeout(r, 3000)); return 'late';", timeout_seconds: 1 } }],
+            // One call per step: the script advances by counting tool results.
+            [{ type: "tool_use", id: "vi_small", name: "view_image", input: { path: "/workspace/small.png" } }],
+            [{ type: "tool_use", id: "vi_big", name: "view_image", input: { path: "/workspace/big.png" } }],
+            [{ type: "tool_use", id: "vi_svg", name: "view_image", input: { path: "/workspace/logo.svg" } }],
             [{ type: "tool_use", id: "tb_8", name: "share_file", input: { file_name: "test.xlsx", sandbox_path: "/work/test.xlsx", description: "Excel test" } }],
             [{ type: "tool_use", id: "tb_7", name: "share_file", input: { file_name: "spam_review.csv", content: "#,Sender,Verdict\n1,Docker,Not spam\n2,\"Shop, Inc\",Spam\n", description: "Inbox spam review" } }],
           ];

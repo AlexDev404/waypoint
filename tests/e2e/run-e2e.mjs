@@ -294,6 +294,19 @@ try {
   const tbText = await sp2.eval("document.body.innerText");
   check("toolbox task finished", tbDone, tbText.split("\n").slice(-3).join(" | ").slice(0, 200));
   check("long script stops at timeout_seconds instead of hanging", /still running after 1s/.test(tbText));
+  {
+    // view_image results as sent back to the API.
+    const results = new Map();
+    for (const r of requests) for (const m of r.body?.messages ?? []) if (Array.isArray(m.content)) for (const b of m.content) if (b.type === "tool_result" && b.tool_use_id?.startsWith("vi_")) results.set(b.tool_use_id, b);
+    const parts = (id) => (Array.isArray(results.get(id)?.content) ? results.get(id).content : []);
+    const img = (id) => parts(id).find((p) => p.type === "image");
+    const txt = (id) => parts(id).filter((p) => p.type === "text").map((p) => p.text).join(" ") || String(results.get(id)?.content ?? "");
+    check("view_image returns a small PNG as an image block, unchanged", img("vi_small")?.source?.media_type === "image/png" && Buffer.compare(Buffer.from(img("vi_small").source.data, "base64"), docker.globalFiles.get("/workspace/small.png")) === 0, txt("vi_small"));
+    const big = img("vi_big");
+    const dims = big ? [Buffer.from(big.source.data, "base64").readUInt32BE(16), Buffer.from(big.source.data, "base64").readUInt32BE(20)] : [];
+    check("view_image scales a large image to 1568px", !!big && dims[0] === 1568 && dims[1] === 1045 && /scaled from 2400×1600 to 1568×1045/.test(txt("vi_big")), `${dims.join("×")} — ${txt("vi_big")}`);
+    check("view_image explains formats it can't show (SVG)", !img("vi_svg") && /Convert it to PNG/.test(txt("vi_svg")), txt("vi_svg").slice(0, 120));
+  }
   check("web_fetch read the page as text", /Title: Waypoint test shop/.test(tbText) && tbText.includes("Test shop"));
   check("click that opens a dialog reports it (no hang)", /opened a confirm dialog: "Delete everything\?"/.test(tbText));
   check("handle_dialog dismissed it", tbText.includes('Dismissed the confirm dialog "Delete everything?"'));

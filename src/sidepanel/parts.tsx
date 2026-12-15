@@ -115,6 +115,7 @@ function toolLabels(c: ToolCallView): { done: React.ReactNode; active: string } 
     case "TodoWrite": return { done: "Updated tasks", active: "Updating tasks" };
     case "sandbox_exec": return { done: <>Ran {strong(`\`${String(i.command ?? "").slice(0, 48)}${String(i.command ?? "").length > 48 ? "…" : ""}\``)} in sandbox</>, active: "Running in sandbox" };
     case "sandbox_write_file": return { done: <>Wrote {strong(String(i.path ?? ""))}</>, active: "Writing a file" };
+    case "view_image": return { done: <>Viewed {strong(String(i.path ?? "").split("/").pop() ?? "an image")}</>, active: "Viewing an image" };
     case "sandbox_read_file": return { done: <>Read {strong(String(i.path ?? ""))}</>, active: "Reading a file" };
     case "sandbox_expose_port": return { done: <>Published port {strong(String(i.port ?? ""))}</>, active: "Publishing a port" };
     case "web_fetch": return { done: <>Fetched {strong(host(i.url))}</>, active: `Fetching ${host(i.url)}` };

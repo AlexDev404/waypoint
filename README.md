@@ -71,7 +71,7 @@ ID and a personal access token with **Allow Cloud Sandboxes access**, and click 
   does nothing once set up. If the agent's first `python`/`pip` command comes before setup,
   Waypoint runs the script first; a failed setup is reported but never blocks the command.
 
-Tools it gets: `sandbox_exec`, `sandbox_write_file`, `sandbox_read_file`, `sandbox_expose_port`,
+Tools it gets: `sandbox_exec`, `sandbox_write_file`, `sandbox_read_file`, `view_image` (look at an image file by its exact path; large images are scaled, other formats converted), `sandbox_expose_port`,
 plus `sandbox_path` (run a sandbox script on a page), `save_to_sandbox_path` (send page data into
 the sandbox), and `upload_file` / `share_file` from sandbox files (e.g. an `.xlsx` or chart built
 there). Uses the official `@docker/sandboxes` SDK,
