@@ -224,6 +224,7 @@ export function startMock(port, logFile) {
             [{ type: "tool_use", id: "tb_4", name: "upload_file", input: { ref: uploadRef, file_name: "notes.txt", content: "hello" } }],
             [{ type: "tool_use", id: "tb_5", name: "javascript_tool", input: { code: "console.warn('waypoint-check'); return document.getElementById('status').textContent;" } }],
             [{ type: "tool_use", id: "tb_6", name: "read_console_messages", input: { pattern: "waypoint-check" } }],
+            [{ type: "tool_use", id: "tb_9", name: "javascript_tool", input: { code: "await new Promise((r) => setTimeout(r, 3000)); return 'late';", timeout_seconds: 1 } }],
             [{ type: "tool_use", id: "tb_8", name: "share_file", input: { file_name: "test.xlsx", sandbox_path: "/work/test.xlsx", description: "Excel test" } }],
             [{ type: "tool_use", id: "tb_7", name: "share_file", input: { file_name: "spam_review.csv", content: "#,Sender,Verdict\n1,Docker,Not spam\n2,\"Shop, Inc\",Spam\n", description: "Inbox spam review" } }],
           ];

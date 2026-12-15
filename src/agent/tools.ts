@@ -109,6 +109,7 @@ const schemas = {
     code: z.string().optional().describe("JavaScript run in the page as the body of an async function; use `return` to send back a value (JSON-serializable)."),
     sandbox_path: z.string().optional().describe("Instead of code: path of a script file in the Docker sandbox to run in the page (same async-function-body rules)."),
     save_to_sandbox_path: z.string().optional().describe("Write the script's result to this file in the Docker sandbox instead of returning it (for large data)."),
+    timeout_seconds: z.number().int().min(1).max(600).optional().describe("How long to wait for the script (default 30, max 600). Raise it for long batch jobs."),
     tabId,
   }),
   sandbox_exec: z.object({
@@ -402,7 +403,7 @@ export async function runTool(name: string, rawInput: unknown, ctx: ToolContext)
         code = await sbx.files.read(path, { encoding: "utf8", maxBytes: 2_000_000 });
       }
       await permit(ctx, name, path ? `run the sandbox script ${path} on the page` : "run JavaScript on the page", hostOf(tab.url ?? ""));
-      const result = await cdp.evaluate(tab.id!, code!);
+      const result = await cdp.evaluate(tab.id!, code!, ((input.timeout_seconds as number | undefined) ?? 30) * 1000);
       if (input.save_to_sandbox_path) return saveToSandbox(ctx, input.save_to_sandbox_path as string, result);
       return withDialogNote(tab.id!, truncate(result, 50000));
     }

@@ -343,13 +343,19 @@ export async function typeText(tabId: number, text: string): Promise<void> {
 
 // ---------- javascript ----------
 
-export async function evaluate(tabId: number, code: string): Promise<string> {
+export async function evaluate(tabId: number, code: string, timeoutMs = 30_000): Promise<string> {
   const pending = send<{ result: { type: string; value?: unknown; description?: string }; exceptionDetails?: { text: string; exception?: { description?: string } } }>(
     tabId,
     "Runtime.evaluate",
-    { expression: `(async () => { ${code} \n})()`, awaitPromise: true, returnByValue: true, userGesture: true, timeout: 30000 },
+    { expression: `(async () => { ${code} \n})()`, awaitPromise: true, returnByValue: true, userGesture: true, timeout: timeoutMs },
   );
-  const res = await unlessDialog(tabId, pending);
+  // Runtime.evaluate's timeout covers synchronous work only; cap awaited work too.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<"timeout">((r) => (timer = setTimeout(() => r("timeout"), timeoutMs)));
+  const raced = await Promise.race([unlessDialog(tabId, pending), timedOut]).finally(() => clearTimeout(timer));
+  if (raced === "timeout")
+    return `The script was still running after ${Math.round(timeoutMs / 1000)}s, so Waypoint stopped waiting (it may still be running in the page). Process the work in smaller batches, or pass a longer timeout_seconds.`;
+  const res = raced;
   if (!res) {
     const d = dialogs.get(tabId)!;
     return `The script opened a ${d.type} dialog ("${d.message}") and is paused until it's handled. Use handle_dialog.`;

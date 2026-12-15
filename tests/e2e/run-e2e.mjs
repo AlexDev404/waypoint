@@ -16,9 +16,9 @@ const results = [];
 let phase = "startup";
 // Never hang: report where we were and exit.
 setTimeout(() => {
-  console.log(`FAIL  watchdog: stuck in phase "${phase}" after 240s`);
+  console.log(`FAIL  watchdog: stuck in phase "${phase}" after 360s`);
   process.exit(2);
-}, 240_000).unref();
+}, 360_000).unref();
 const check = (name, ok, detail = "") => {
   results.push({ name, ok, detail });
   console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  — ${detail}` : ""}`);
@@ -279,6 +279,7 @@ try {
   }
   const tbText = await sp2.eval("document.body.innerText");
   check("toolbox task finished", tbDone, tbText.split("\n").slice(-3).join(" | ").slice(0, 200));
+  check("long script stops at timeout_seconds instead of hanging", /still running after 1s/.test(tbText));
   check("web_fetch read the page as text", /Title: Waypoint test shop/.test(tbText) && tbText.includes("Test shop"));
   check("click that opens a dialog reports it (no hang)", /opened a confirm dialog: "Delete everything\?"/.test(tbText));
   check("handle_dialog dismissed it", tbText.includes('Dismissed the confirm dialog "Delete everything?"'));
