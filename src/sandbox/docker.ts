@@ -73,6 +73,29 @@ export async function writeSandboxFile(sbx: Sandbox, path: string, content: stri
   }
 }
 
+const homes = new Map<string, string>();
+
+/** The sandbox user's home folder ("~"), looked up once per sandbox. */
+export async function sandboxHome(sbx: Sandbox): Promise<string> {
+  const cached = homes.get(sbx.name);
+  if (cached) return cached;
+  let home = "/root";
+  try {
+    const r = await sbx.run(["sh", "-c", 'printf %s "$HOME"']);
+    if (r.exitCode === 0 && r.stdout.startsWith("/")) home = r.stdout.trim().replace(/\/+$/, "") || "/";
+  } catch {
+    /* keep the default */
+  }
+  homes.set(sbx.name, home);
+  return home;
+}
+
+/** Expand a leading "~" (the file APIs need absolute paths; only the shell expands "~"). */
+export async function resolvePath(sbx: Sandbox, path: string): Promise<string> {
+  if (path !== "~" && !path.startsWith("~/")) return path;
+  return (await sandboxHome(sbx)) + path.slice(1);
+}
+
 /**
  * Upload a file's bytes straight to the sandbox (WriteFile: PUT <endpoint>/v1/files/content)
  * with a short-lived credential scoped to this sandbox. Falls back to writeSandboxFile

@@ -163,7 +163,8 @@ async function uploadFiles(rec: ChatRecord, item: Extract<Item, { role: "user" }
   try {
     if (!sandbox) return fail("Docker sandboxes aren't set up (Settings → Docker sandboxes).");
     const sbx = await sandbox.get();
-    const listed = await sbx.run(["sh", "-c", 'mkdir -p "$1" && ls -1A "$1"', "sh", UPLOAD_DIR]);
+    const dir = UPLOAD_DIR;
+    const listed = await sbx.run(["sh", "-c", 'mkdir -p "$1" && ls -1A "$1"', "sh", dir]);
     const taken = new Set(listed.stdout.split("\n").filter(Boolean));
     for (let i = 0; i < uploads.length; i++) {
       const u = uploads[i];
@@ -173,7 +174,7 @@ async function uploadFiles(rec: ChatRecord, item: Extract<Item, { role: "user" }
         if (!stored) throw new Error("The file's data was not found.");
         const name = uniqueName(safeName(u.name), taken);
         taken.add(name);
-        const path = `${UPLOAD_DIR}/${name}`;
+        const path = `${dir}/${name}`;
         await uploadSandboxFile(sandbox.client, sbx, path, base64ToBytes(stored.base64));
         Object.assign(f, { status: "uploaded", path, name });
       } catch (e) {

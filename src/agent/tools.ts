@@ -4,7 +4,7 @@ import prompts from "@/prompts/prompts.json";
 import * as cdp from "@/browser/cdp";
 import { callPage, movePointer, waitForLoad, withOverlayHidden, type TabSession } from "@/browser/page";
 import type { SandboxSession } from "@/sandbox/session";
-import { describeSandboxError, exposePort, writeSandboxFile } from "@/sandbox/docker";
+import { describeSandboxError, exposePort, resolvePath, writeSandboxFile } from "@/sandbox/docker";
 import { PYTHON_SETUP } from "./system";
 
 // ---------- shared types ----------
@@ -292,6 +292,7 @@ function htmlToText(html: string): { title: string; text: string } {
 
 async function saveToSandbox(ctx: ToolContext, path: string, text: string): Promise<string> {
   const sbx = await sandboxFor(ctx);
+  path = await resolvePath(sbx, path);
   await writeSandboxFile(sbx, path, text);
   return `Saved ${text.length} characters to ${path} in the sandbox. Preview:\n${text.slice(0, 400)}${text.length > 400 ? "…" : ""}`;
 }
@@ -400,7 +401,7 @@ export async function runTool(name: string, rawInput: unknown, ctx: ToolContext)
       if (!code && !path) throw new Error("javascript_tool needs code or sandbox_path.");
       if (path) {
         const sbx = await sandboxFor(ctx);
-        code = await sbx.files.read(path, { encoding: "utf8", maxBytes: 2_000_000 });
+        code = await sbx.files.read(await resolvePath(sbx, path), { encoding: "utf8", maxBytes: 2_000_000 });
       }
       await permit(ctx, name, path ? `run the sandbox script ${path} on the page` : "run JavaScript on the page", hostOf(tab.url ?? ""));
       const result = await cdp.evaluate(tab.id!, code!, ((input.timeout_seconds as number | undefined) ?? 30) * 1000);
@@ -445,7 +446,7 @@ export async function runTool(name: string, rawInput: unknown, ctx: ToolContext)
 
     case "sandbox_write_file": {
       const sbx = await sandboxFor(ctx);
-      const path = input.path as string;
+      const path = await resolvePath(sbx, input.path as string);
       await writeSandboxFile(sbx, path, input.content as string);
       if (input.executable) await sbx.run(["chmod", "+x", path]);
       return `Wrote ${(input.content as string).length} characters to ${path}${input.executable ? " (executable)" : ""}.`;
@@ -453,7 +454,7 @@ export async function runTool(name: string, rawInput: unknown, ctx: ToolContext)
 
     case "sandbox_read_file": {
       const sbx = await sandboxFor(ctx);
-      const text = await sbx.files.read(input.path as string, { encoding: "utf8", maxBytes: 4_000_000 });
+      const text = await sbx.files.read(await resolvePath(sbx, input.path as string), { encoding: "utf8", maxBytes: 4_000_000 });
       return truncate(text, (input.max_chars as number | undefined) ?? 50000);
     }
 
@@ -496,7 +497,7 @@ export async function runTool(name: string, rawInput: unknown, ctx: ToolContext)
       let base64: string;
       if (input.sandbox_path) {
         const sbx = await sandboxFor(ctx);
-        base64 = bytesToBase64(await sbx.files.read(input.sandbox_path as string, { maxBytes: 50_000_000 }));
+        base64 = bytesToBase64(await sbx.files.read(await resolvePath(sbx, input.sandbox_path as string), { maxBytes: 50_000_000 }));
       } else if (typeof input.content === "string") {
         base64 = bytesToBase64(new TextEncoder().encode(input.content as string));
       } else throw new Error("share_file needs content or sandbox_path.");
@@ -519,7 +520,7 @@ export async function runTool(name: string, rawInput: unknown, ctx: ToolContext)
       let base64: string;
       if (input.sandbox_path) {
         const sbx = await sandboxFor(ctx);
-        base64 = bytesToBase64(await sbx.files.read(input.sandbox_path as string, { maxBytes: 25_000_000 }));
+        base64 = bytesToBase64(await sbx.files.read(await resolvePath(sbx, input.sandbox_path as string), { maxBytes: 25_000_000 }));
       } else if (typeof input.content === "string") {
         base64 = bytesToBase64(new TextEncoder().encode(input.content as string));
       } else throw new Error("upload_file needs content or sandbox_path.");

@@ -22,7 +22,7 @@ export type Part =
   | { kind: "file"; file: SharedFile };
 
 /** Where uploaded files go in the sandbox. */
-export const UPLOAD_DIR = "/home/workspace/user_uploads";
+export const UPLOAD_DIR = "/workspace/user_uploads";
 
 /** A file the user attached; its bytes are staged in storage under uploadKey(id) until uploaded. */
 export interface StagedUpload {

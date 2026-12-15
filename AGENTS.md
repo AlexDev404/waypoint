@@ -77,11 +77,12 @@ Load `dist/` at `chrome://extensions` (Developer mode → Load unpacked).
   `createSandbox` falls back to the SDK's bundled shell kit. The SDK's PAT login only accepts
   Docker's real endpoints; the custom API base (tests) uses a `tokenProvider`.
 - **Uploads:** the panel stages files in storage (`upload:<id>`, base64) and sends their ids;
-  `host.ts` uploads them to `UPLOAD_DIR` (`/home/workspace/user_uploads`) before the run and
+  `host.ts` uploads them to `UPLOAD_DIR` (`/workspace/user_uploads`) before the run and
   appends a `<user_uploads>` block to the user's turn (`userContent`). `uploadSandboxFile`
   PUTs raw bytes to `<endpoint>/v1/files/content` with a `createEndpointCredential` token
   (permission `sandboxesFilesWrite`), falling back to exec. Regenerate relists uploaded files
-  without re-uploading.
+  without re-uploading. Sandbox file tools expand a leading `~/` (`resolvePath`); persistent agent
+  files belong under `/workspace`.
 - **Sandbox timeouts** come from Settings (`sandboxTimeoutMinutes`, `sandboxOnTimeout`,
   `sandboxExtendWhileInUse`, default off). With extending off, `SandboxSession` refreshes
   status before each use and restarts or recreates a timed-out sandbox.

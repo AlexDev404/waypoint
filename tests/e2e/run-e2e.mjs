@@ -362,15 +362,15 @@ try {
     await sp2.eval(clickText("Allow on this site"));
     upText = await sp2.eval("document.body.innerText");
   }
-  const upUid = [...docker.files.keys()].find((k) => k.endsWith(":/home/workspace/user_uploads/photo.bin"))?.split(":")[0];
-  const storedBin = upUid && docker.files.get(`${upUid}:/home/workspace/user_uploads/photo.bin`);
-  check("files uploaded to /home/workspace/user_uploads byte for byte", !!storedBin && Buffer.compare(storedBin, binBytes) === 0 && docker.files.get(`${upUid}:/home/workspace/user_uploads/data.csv`)?.toString() === "a,b\n1,2\n");
-  check("uploads use the direct WriteFile endpoint (scoped credential)", (docker.directWrites ?? []).filter((p) => p.startsWith("/home/workspace/user_uploads/")).length === 2, JSON.stringify(docker.directWrites ?? []));
-  check("agent is told about the uploads", /Uploads seen\. <user_uploads> The user uploaded 2 files[^|]*\/home\/workspace\/user_uploads\/data\.csv[^|]*photo\.bin/.test(upText), upText.match(/Uploads seen\.[^\n]*/)?.[0]?.slice(0, 220) ?? "no reply");
+  const upUid = [...docker.files.keys()].find((k) => k.endsWith(":/workspace/user_uploads/photo.bin"))?.split(":")[0];
+  const storedBin = upUid && docker.files.get(`${upUid}:/workspace/user_uploads/photo.bin`);
+  check("files uploaded to /workspace/user_uploads byte for byte", !!storedBin && Buffer.compare(storedBin, binBytes) === 0 && docker.files.get(`${upUid}:/workspace/user_uploads/data.csv`)?.toString() === "a,b\n1,2\n");
+  check("uploads use the direct WriteFile endpoint (scoped credential)", (docker.directWrites ?? []).filter((p) => p.startsWith("/workspace/user_uploads/")).length === 2, JSON.stringify(docker.directWrites ?? []));
+  check("agent is told about the uploads", /Uploads seen\. <user_uploads> The user uploaded 2 files[^|]*\/workspace\/user_uploads\/data\.csv[^|]*photo\.bin/.test(upText), upText.match(/Uploads seen\.[^\n]*/)?.[0]?.slice(0, 220) ?? "no reply");
   const sentChips = await sp2.eval(`[...document.querySelectorAll('[data-upload]')].map((c) => c.dataset.upload + ":" + c.dataset.status).join(",")`);
   check("message chips show the files as uploaded", sentChips === "data.csv:uploaded,photo.bin:uploaded", sentChips);
   const sysUp = requests.filter((r) => r.body?.system).at(-1)?.body.system.map((b) => b.text).join("\n") ?? "";
-  check("system prompt explains the upload folder", sysUp.includes("/home/workspace/user_uploads/") && sysUp.includes("<user_uploads>"));
+  check("system prompt explains the upload folder", sysUp.includes("/workspace/user_uploads/") && sysUp.includes("<user_uploads>"));
   // Same name again: kept, not overwritten.
   const { root: root2 } = await sp2.send("DOM.getDocument", { depth: -1 });
   const { nodeId: n2 } = await sp2.send("DOM.querySelector", { nodeId: root2.nodeId, selector: 'input[type="file"]' });
@@ -383,7 +383,7 @@ try {
     await sleep(300);
     if ((await sp2.eval("document.body.innerText")).split("Uploads seen.").length > 2) break;
   }
-  check("a second file with the same name gets a numbered name", docker.files.has(`${upUid}:/home/workspace/user_uploads/data (1).csv`), [...docker.files.keys()].filter((k) => k.includes("user_uploads")).map((k) => k.split(":")[1]).join(", "));
+  check("a second file with the same name gets a numbered name", docker.files.has(`${upUid}:/workspace/user_uploads/data (1).csv`), [...docker.files.keys()].filter((k) => k.includes("user_uploads")).map((k) => k.split(":")[1]).join(", "));
   await shot(sp2, "sidepanel-uploads.png");
 
   check("no page or extension errors", errors.length === 0, errors.slice(0, 3).join(" ; "));
