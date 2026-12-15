@@ -8,14 +8,10 @@ import { fileURLToPath } from "node:url";
 const outDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../public/icons");
 fs.mkdirSync(outDir, { recursive: true });
 
-// Waypoint's colors: a diagonal route from teal (start, top left) to violet (destination).
-const FROM = [20, 168, 154]; // #14A89A
-const TO = [106, 76, 230]; // #6A4CE6
-const bgAt = (x, y) => {
-  const t = Math.min(1, Math.max(0, (x + y + 2) / 4));
-  return FROM.map((c, i) => c + (TO[i] - c) * t);
-};
-const FG = [255, 255, 255];
+// Waypoint's colors, from trail maps: a deep pine tile and a map-paper cream pin.
+const PINE = [31, 79, 59]; // #1F4F3B
+const bgAt = () => PINE;
+const FG = [241, 230, 207]; // #F1E6CF
 
 // Coverage of the map pin at a point in unit space (-1..1, y down). Returns true if inked.
 // A circle head joined by tangent lines to a point below, with a round hole in the head.

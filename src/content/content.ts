@@ -305,7 +305,7 @@ function scrollToRef(ref: string): string {
 // events reach the page underneath.
 
 const HOST_ID = "__waypoint_overlay";
-const ACCENT = "20, 168, 154"; // Waypoint teal (#14A89A)
+const ACCENT = "58, 138, 99"; // Waypoint pine (#3A8A63)
 const OVERLAY_CSS = `
 :host { all: initial; }
 .vignette { position: fixed; inset: 0; pointer-events: none; z-index: 2147483646;
