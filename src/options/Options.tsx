@@ -288,6 +288,39 @@ export function Options() {
               </Select>
             </Field>
           </div>
+          <div className="grid grid-cols-2 gap-4">
+            <Field label="Timeout" hint="From when the sandbox starts. A timed-out sandbox restarts automatically the next time the agent needs it.">
+              <Select value={String(form.sandboxTimeoutMinutes)} onValueChange={(v) => v && set("sandboxTimeoutMinutes", Number(v))}>
+                <SelectTrigger className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="10">10 minutes</SelectItem>
+                  <SelectItem value="30">30 minutes</SelectItem>
+                  <SelectItem value="60">1 hour</SelectItem>
+                  <SelectItem value="120">2 hours</SelectItem>
+                  <SelectItem value="360">6 hours (Docker's default)</SelectItem>
+                </SelectContent>
+              </Select>
+            </Field>
+            <Field label="When it times out">
+              <Select value={form.sandboxOnTimeout} onValueChange={(v) => v && set("sandboxOnTimeout", v as Settings["sandboxOnTimeout"])}>
+                <SelectTrigger className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="stop">Stop it (files kept, restarts on next use)</SelectItem>
+                  <SelectItem value="delete">Delete it</SelectItem>
+                </SelectContent>
+              </Select>
+            </Field>
+          </div>
+          <ToggleRow
+            label="Extend while in use"
+            hint="Reset the timeout each time the agent uses the sandbox, so it only times out after that long unused. Off: it times out on schedule, even mid-task."
+            checked={form.sandboxExtendWhileInUse}
+            onChange={(v) => set("sandboxExtendWhileInUse", v)}
+          />
           <Field label="Sandbox per">
             <Select value={form.sandboxScope} onValueChange={(v) => v && set("sandboxScope", v as Settings["sandboxScope"])}>
               <SelectTrigger className="w-full">

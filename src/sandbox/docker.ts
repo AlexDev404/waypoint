@@ -92,10 +92,22 @@ export function describeSandboxError(e: unknown): string {
   return String(e);
 }
 
-export async function createSandbox(client: Sandboxes, opts: { kitRef: string; imageRef: string; size: SandboxSize; label: string }): Promise<Sandbox> {
+export interface SandboxOptions {
+  kitRef: string;
+  imageRef: string;
+  size: SandboxSize;
+  label: string;
+  timeoutMs: number;
+  onTimeout: "stop" | "delete";
+  /** Renew the timeout while in use. */
+  extend: boolean;
+}
+
+export async function createSandbox(client: Sandboxes, opts: SandboxOptions): Promise<Sandbox> {
   // A kit (e.g. "sbx/shell:3") supplies its own image; otherwise use the plain image.
   const kit = opts.kitRef.trim();
   const common = {
+    lifecycle: { timeoutMs: opts.timeoutMs, onTimeout: opts.onTimeout },
     resources: opts.size,
     displayNamePrefix: "waypoint",
     labels: { app: "waypoint", scope: opts.label },

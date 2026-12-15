@@ -19,6 +19,10 @@ Then in Chrome: `chrome://extensions` → Developer mode → **Load unpacked** �
 Settings opens on first install: add your API key, optionally a base URL, click **Test
 connection**, pick a model, **Save**. Open the panel from the toolbar icon or `Ctrl+Shift+Y`.
 
+The build pins the extension ID: if `dist.pem` (the packing key, gitignored, never commit it) is
+present, its **public** key is written to the built manifest as `key`; otherwise the key in
+`public/manifest.json` is used. The ID stays the same wherever the folder lives.
+
 `npm run dev` rebuilds on change (reload the extension afterwards). `npm run icons` redraws the
 icon (a map-paper pin on a moss-to-pine tile) into `public/icons/`.
 
@@ -52,6 +56,9 @@ ID and a personal access token with **Allow Cloud Sandboxes access**, and click 
   Fetching a kit by reference needs a token with **Read-only** (or higher) repository access as
   well; without it, Waypoint falls back to the shell kit bundled in the SDK.
 - **Size** defaults to Micro (1 CPU, 2 GB).
+- **Timeout** (default 30 minutes; 10 min to 6 h) and **when it times out** (stop, keeping files,
+  or delete). Off by default, **Extend while in use** resets the timeout on each use; otherwise
+  a sandbox times out on schedule and restarts automatically the next time the agent needs it.
 - **Sandbox per**: each chat gets its own sandbox (deleted with the chat, or after each task),
   or one shared sandbox for all chats (delete it from Settings).
 - The agent asks before starting a sandbox unless you choose "Act without asking".

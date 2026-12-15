@@ -2,6 +2,7 @@
   "manifest_version": 3,
   "name": "Waypoint",
   "version": "0.1.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyYep6e0uCtIgBxHnpCbIMSN0usaafHbOC9PR02naONdW166AiPW5byCxF7VbJ7p66tF/im692OoY/SYv5A8sc4EDUCyAKRTWjU2rU2FbjaVSOdsOzUfJbDw1kLQodfDT4cuzBY3qVV+zQWBYqoxkW3C+77i4d2pjsUJTWOht2wMLd89n372VEj6Pm7lyIOT/ppjPTuIaS3/ysz0RQKtNxlSBUvRZvLoVLuL/e1YgoAvfV/A4L/9+1E3KpyRMnK71TGEScHXsfiJRH9FRQGkGs33QxxR1/yFskZ8OFIxJlk+JvppsGK34+5guz+MnHWU6Go6iQogGXijJbQ9IcKI39QIDAQAB",
   "description": "A browser agent in your side panel, powered by Claude through your own Anthropic API key or compatible server.",
   "minimum_chrome_version": "120",
   "icons": {

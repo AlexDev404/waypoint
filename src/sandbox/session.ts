@@ -1,6 +1,19 @@
 import type { Sandboxes } from "@docker/sandboxes";
-import type { SandboxSize, Settings } from "@/lib/settings";
-import { createSandbox, deleteSandbox, findUsable, makeDockerClient, type Sandbox } from "./docker";
+import type { Settings } from "@/lib/settings";
+import { createSandbox, deleteSandbox, findUsable, makeDockerClient, type Sandbox, type SandboxOptions } from "./docker";
+
+/** Sandbox options from Settings. */
+export function sandboxOptions(s: Settings, label: string): SandboxOptions {
+  return {
+    kitRef: s.sandboxKit,
+    imageRef: s.sandboxImage,
+    size: s.sandboxSize,
+    label,
+    timeoutMs: Math.max(5, s.sandboxTimeoutMinutes) * 60_000,
+    onTimeout: s.sandboxOnTimeout,
+    extend: s.sandboxExtendWhileInUse,
+  };
+}
 
 /** Where a session keeps its sandbox's resource name ("sandboxes/<uid>"). */
 export interface SandboxStore {
@@ -23,7 +36,7 @@ export class SandboxSession {
 
   constructor(
     readonly client: Sandboxes,
-    private opts: { kitRef: string; imageRef: string; size: SandboxSize; label: string },
+    private opts: SandboxOptions,
     private store: SandboxStore,
   ) {}
 
@@ -38,6 +51,14 @@ export class SandboxSession {
   }
 
   private async resolve(): Promise<Sandbox> {
+    if (this.current && !this.opts.extend) {
+      // Not extended, so it may have timed out since last use: check before reusing.
+      try {
+        this.current = await this.current.refresh();
+      } catch {
+        this.current = null;
+      }
+    }
     if (this.current?.status === "running") {
       await this.keepAlive();
       return this.current;
@@ -54,12 +75,18 @@ export class SandboxSession {
     return this.current;
   }
 
-  /** Push the idle deadline out while the sandbox is in use (at most every 5 minutes). */
+  /**
+   * Reset the idle deadline to the configured timeout while the sandbox is in use, so
+   * it only expires after that long without use (and existing sandboxes pick up a new
+   * setting). Renewed at most every third of the timeout, capped at 5 minutes.
+   */
   private async keepAlive(force = false): Promise<void> {
-    if (!this.current || (!force && Date.now() - this.lastRenew < 5 * 60_000)) return;
+    if (!this.opts.extend) return;
+    const every = Math.min(5 * 60_000, this.opts.timeoutMs / 3);
+    if (!this.current || (!force && Date.now() - this.lastRenew < every)) return;
     this.lastRenew = Date.now();
     try {
-      this.current = await this.current.renewTimeout({ timeoutMs: 30 * 60_000 });
+      this.current = await this.current.renewTimeout({ timeoutMs: this.opts.timeoutMs });
     } catch {
       /* not every backend supports renewal */
     }
@@ -91,9 +118,9 @@ let shared: { key: string; session: SandboxSession } | null = null;
 
 /** The single shared session, rebuilt if the Docker settings change. */
 export function sharedSession(s: Settings): SandboxSession {
-  const key = JSON.stringify([s.dockerId, s.dockerPat, s.sandboxKit, s.sandboxImage, s.sandboxSize, s.sandboxApiBase, s.dockerTokenUrl]);
+  const key = JSON.stringify([s.dockerId, s.dockerPat, s.sandboxApiBase, s.dockerTokenUrl, sandboxOptions(s, "shared")]);
   if (shared?.key !== key) {
-    shared = { key, session: new SandboxSession(makeDockerClient(s), { kitRef: s.sandboxKit, imageRef: s.sandboxImage, size: s.sandboxSize, label: "shared" }, sharedStore) };
+    shared = { key, session: new SandboxSession(makeDockerClient(s), sandboxOptions(s, "shared"), sharedStore) };
   }
   return shared.session;
 }

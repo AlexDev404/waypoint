@@ -23,6 +23,12 @@ export interface Settings {
   dockerPat: string;
   /** Kit reference such as "sbx/shell:3"; empty to use sandboxImage instead. */
   sandboxKit: string;
+  /** Idle minutes before Docker acts on the sandbox (counted from its last use). */
+  sandboxTimeoutMinutes: number;
+  /** What Docker does at the timeout: stop (files kept, restarted on next use) or delete. */
+  sandboxOnTimeout: "stop" | "delete";
+  /** Reset the timeout each time the agent uses the sandbox. Off: it times out on schedule and restarts on next use. */
+  sandboxExtendWhileInUse: boolean;
   sandboxImage: string;
   sandboxSize: SandboxSize;
   /** "chat": each chat gets its own sandbox. "shared": one sandbox for all chats. */
@@ -50,6 +56,9 @@ export const DEFAULT_SETTINGS: Settings = {
   dockerId: "",
   dockerPat: "",
   sandboxKit: "sbx/shell:3",
+  sandboxTimeoutMinutes: 30,
+  sandboxOnTimeout: "stop",
+  sandboxExtendWhileInUse: false,
   sandboxImage: "ubuntu:24.04",
   sandboxSize: "micro",
   sandboxScope: "chat",

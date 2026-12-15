@@ -4,7 +4,7 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { describeError, makeClient } from "@/lib/anthropic";
 import { loadSettings, sandboxConfigured, type PermissionMode, type Settings } from "@/lib/settings";
-import { SandboxSession, sharedSession } from "@/sandbox/session";
+import { SandboxSession, sandboxOptions, sharedSession } from "@/sandbox/session";
 import { deleteSandbox, describeSandboxError, makeDockerClient } from "@/sandbox/docker";
 import { runAgent, type AgentEvents } from "@/agent/loop";
 import type { PermissionDecision, PlanRequest, ToolContext } from "@/agent/tools";
@@ -251,7 +251,7 @@ async function startRun(rec: ChatRecord, text: string, tabId: number) {
 function sandboxFor(rec: ChatRecord, s: Settings): SandboxSession | undefined {
   if (!sandboxConfigured(s)) return undefined;
   if (s.sandboxScope === "shared") return sharedSession(s);
-  return new SandboxSession(makeDockerClient(s), { kitRef: s.sandboxKit, imageRef: s.sandboxImage, size: s.sandboxSize, label: rec.id }, {
+  return new SandboxSession(makeDockerClient(s), sandboxOptions(s, rec.id), {
     load: async () => rec.sandboxName ?? null,
     save: async (name) => {
       rec.sandboxName = name;

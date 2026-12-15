@@ -31,6 +31,11 @@ fs.rmSync(DOWNLOADS, { recursive: true, force: true });
 fs.mkdirSync(DOWNLOADS, { recursive: true });
 const c = await launchPipe({ extensionDir: DIST, downloadDir: DOWNLOADS });
 const ext = `chrome-extension://${c.extensionId}`;
+{
+  const { extensionIdFromKey } = await import("../../scripts/manifest-key.mjs");
+  const built = JSON.parse(fs.readFileSync(new URL("../../dist/manifest.json", import.meta.url), "utf8"));
+  check("built manifest has the key; Chrome loads it under the pinned ID", !!built.key && c.extensionId === extensionIdFromKey(built.key), c.extensionId);
+}
 const errors = [];
 
 async function target(predicate, timeout = 10000) {
@@ -53,9 +58,13 @@ async function attach(t) {
   });
   return s;
 }
+// Screenshots are for humans reviewing the run, not checks: headless Chrome sometimes never
+// answers captureScreenshot for a background page, so give up after 10s. (Bringing the page
+// forward would change the active tab the agent works in.)
 async function shot(s, name) {
-  const { data } = await s.send("Page.captureScreenshot", { format: "png" });
-  fs.writeFileSync(new URL(name, OUT), Buffer.from(data, "base64"));
+  const res = await Promise.race([s.send("Page.captureScreenshot", { format: "png" }), sleep(10_000).then(() => null)]).catch(() => null);
+  if (!res) return console.log(`NOTE  screenshot ${name} skipped (Chrome didn't respond)`);
+  fs.writeFileSync(new URL(name, OUT), Buffer.from(res.data, "base64"));
 }
 const setValue = (selector, value) => `(() => {
   const el = document.querySelector(${JSON.stringify(selector)});
@@ -244,6 +253,10 @@ try {
   check("sandbox task finished", sbDone && sbText.includes("Sandbox done."), sbText.split("\n").slice(-4).join(" | "));
   check("asked before starting a (billed) sandbox", sawSandboxPrompt, `${sbApprovals} approval(s)`);
   check("kit by reference rejected (token without repo scope) → bundled shell kit used", docker.rejectedKitRefs >= 1 && docker.created?.length === 1 && docker.created[0].request.kits?.[0]?.artifact?.ref?.ref === "shell", JSON.stringify(docker.created?.[0]?.request?.kits?.[0]?.artifact?.ref ?? null));
+  const created = docker.created?.[0]?.request ?? {};
+  check("sandbox created with the Settings timeout (30 min, stop)", JSON.stringify(created.features?.timeouts ?? created.lifecycle ?? null).includes('"1800s"') && JSON.stringify(created).includes('"stop"'), JSON.stringify(created.features ?? created.lifecycle ?? null));
+  const renews = docker.calls.filter((c) => c.path.endsWith("/renew-timeout"));
+  check("no renewals while Extend while in use is off (default)", renews.length === 0, renews.map((c) => c.body).join(" ") || "no renewals");
   check("script written to the sandbox", docker.files.has(`${docker.created?.[0]?.uid}:/work/fill.js`));
   check("sandbox_exec returned output", /exit code: 0[\s\S]*\b14[0-9]\b/.test(sbText) || /exit code: 0/.test(sbText), sbText.match(/exit code: \d+[^|]{0,60}/)?.[0] ?? "");
   const epCalls = docker.calls.filter((c) => c.path.startsWith("/docker/ep/"));
@@ -301,12 +314,15 @@ try {
 
   // Regenerate the toolbox reply: same prompt runs again, old reply replaced.
   const before = requests.filter((r) => r.path?.startsWith?.("/v1/messages") || r.url?.startsWith?.("/v1/messages")).length;
-  await sp2.eval(clickText("Regenerate"));
+  const timed = (label, p, ms = 10_000) => Promise.race([p, sleep(ms).then(() => { throw new Error(`timed out: ${label}`); })]);
+  console.log("STEP regenerate: clicking");
+  await timed("click Regenerate", sp2.eval(clickText("Regenerate")));
   let regenDone = false;
   for (let i = 0; i < 120 && !regenDone; i++) {
     await sleep(300);
-    await sp2.eval(clickText("Allow on this site"));
-    const t = await sp2.eval("document.body.innerText");
+    await timed("click Allow", sp2.eval(clickText("Allow on this site")));
+    const t = await timed("read panel", sp2.eval("document.body.innerText"));
+    if (i % 20 === 0) console.log(`STEP regenerate ${i}: ${t.split("\n").slice(-4).join(" | ").slice(0, 160)}`);
     regenDone = !t.includes("Thinking") && t.includes("Toolbox done.") && t.includes("Regenerate");
   }
   const after = requests.filter((r) => r.path?.startsWith?.("/v1/messages") || r.url?.startsWith?.("/v1/messages")).length;
