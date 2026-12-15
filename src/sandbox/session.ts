@@ -13,6 +13,10 @@ export interface SandboxStore {
  * stopped it and replaced if it's gone. Used per chat, or shared by all chats.
  */
 export class SandboxSession {
+  /** Set once /opt/venv is known to be ready in this sandbox. */
+  pythonReady = false;
+  /** Automatic setup is attempted at most once per session. */
+  pythonSetupTried = false;
   private current: Sandbox | null = null;
   private pending: Promise<Sandbox> | null = null;
   private lastRenew = 0;

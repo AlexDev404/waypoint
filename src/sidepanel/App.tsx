@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUpIcon, HistoryIcon, SettingsIcon, SquareIcon, SquarePenIcon, Trash2Icon } from "lucide-react";
+import { ArrowUpIcon, HistoryIcon, RotateCcwIcon, SettingsIcon, SquareIcon, SquarePenIcon, Trash2Icon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { ModelPicker } from "./model-picker";
 import { Textarea } from "@/components/ui/textarea";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
@@ -88,6 +89,13 @@ export function App() {
     return list.map((m) => ({ value: m.id, label: m.name !== m.id ? m.name : modelDisplayName(m.id) }));
   }, [models, settings]);
 
+  async function regenerate() {
+    if (!chat) return;
+    const tab = await activeTab();
+    if (!tab?.id) return;
+    post({ type: "regenerate", chatId: chat.id, tabId: tab.id, mode });
+  }
+
   async function send(text: string) {
     if (!text.trim() || running) return;
     const tab = await activeTab();
@@ -110,16 +118,9 @@ export function App() {
     <div className="flex h-screen flex-col bg-background text-foreground">
       <header className="flex items-center gap-1 border-b px-2 py-1.5">
         <img src="/icons/32.png" alt="" className="mx-1 size-5" />
-        <Select items={modelOptions} value={settings.model} onValueChange={(v) => v && saveSettings({ model: v as string })} disabled={running}>
-          <SelectTrigger size="sm" className="min-w-0 flex-1 border-none shadow-none">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {modelOptions.map((m) => (
-              <SelectItem key={m.value} value={m.value}>{m.label}</SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <div className="min-w-0 flex-1">
+          <ModelPicker options={modelOptions} value={settings.model} onChange={(id) => saveSettings({ model: id })} disabled={running} className="max-w-full" />
+        </div>
         <DropdownMenu>
           <DropdownMenuTrigger render={<Button size="icon-sm" variant="ghost" title="Chat history" />}>
             <HistoryIcon />
@@ -175,6 +176,13 @@ export function App() {
               ),
             )}
             {running && items[items.length - 1]?.role !== "assistant" && <AssistantMessage parts={[]} running waiting={false} />}
+            {!running && chat && items.some((it) => it.role === "user") && items[items.length - 1]?.role !== "user" && (
+              <div className="flex">
+                <Button size="xs" variant="ghost" className="text-muted-foreground" title="Run your last message again" onClick={regenerate}>
+                  <RotateCcwIcon /> Regenerate
+                </Button>
+              </div>
+            )}
           </div>
         )}
         <div ref={bottom} />

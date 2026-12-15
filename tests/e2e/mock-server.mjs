@@ -200,7 +200,10 @@ export function startMock(port, logFile) {
       }
       if (req.url.startsWith("/v1/models")) {
         res.writeHead(200, { "content-type": "application/json", "access-control-allow-origin": "*" });
-        return res.end(JSON.stringify({ data: [{ id: "mock-model", display_name: "Mock Model", type: "model", created_at: "2026-01-01T00:00:00Z" }, { id: "claude-sonnet-5.5", display_name: "Sonnet 5.5 (dotted id)", type: "model", created_at: "2026-01-01T00:00:00Z" }], has_more: false, first_id: "mock-model", last_id: "claude-sonnet-5.5" }));
+        // A big catalog, like an aggregating proxy: the picker must stay usable.
+        const extra = Array.from({ length: 120 }, (_, i) => ({ id: `vendor-${["alpha", "beta", "gamma"][i % 3]}-${i}`, display_name: `Vendor ${["Alpha", "Beta", "Gamma"][i % 3]} ${i}`, type: "model", created_at: "2026-01-01T00:00:00Z" }));
+        const data = [{ id: "mock-model", display_name: "Mock Model", type: "model", created_at: "2026-01-01T00:00:00Z" }, { id: "claude-sonnet-5.5", display_name: "Sonnet 5.5 (dotted id)", type: "model", created_at: "2026-01-01T00:00:00Z" }, ...extra];
+        return res.end(JSON.stringify({ data, has_more: false, first_id: data[0].id, last_id: data.at(-1).id }));
       }
       if (req.url.startsWith("/v1/messages")) {
         const msgs = entry.body.messages;

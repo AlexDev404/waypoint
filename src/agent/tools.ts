@@ -5,6 +5,7 @@ import * as cdp from "@/browser/cdp";
 import { callPage, movePointer, waitForLoad, withOverlayHidden, type TabSession } from "@/browser/page";
 import type { SandboxSession } from "@/sandbox/session";
 import { describeSandboxError, exposePort, writeSandboxFile } from "@/sandbox/docker";
+import { PYTHON_SETUP } from "./system";
 
 // ---------- shared types ----------
 
@@ -408,11 +409,33 @@ export async function runTool(name: string, rawInput: unknown, ctx: ToolContext)
 
     case "sandbox_exec": {
       const sbx = await sandboxFor(ctx);
-      const r = await sbx.run(["sh", "-c", input.command as string], input.working_dir ? { workingDir: input.working_dir as string } : undefined, {
+      const command = input.command as string;
+      const isSetup = command.includes("VENV=/opt/venv");
+      // Make sure Python is set up before the first python/pip command. Tried once per
+      // session; if it fails, the command still runs and the failure is reported.
+      let setupNote = "";
+      const s = ctx.sandbox!;
+      if (!s.pythonReady && !s.pythonSetupTried && !isSetup && /\b(python3?|pip3?)\b/.test(command)) {
+        s.pythonSetupTried = true;
+        const check = await sbx.run(["sh", "-c", "test -f /opt/venv/.ready"]);
+        if (check.exitCode === 0) s.pythonReady = true;
+        else {
+          const setup = await sbx.run(["sh", "-c", PYTHON_SETUP], undefined, { timeoutMs: 600_000, signal: ctx.signal });
+          if (setup.exitCode === 0) {
+            s.pythonReady = true;
+            setupNote = `(Helmsman first ran the Python setup script: ${setup.stdout.trim().split("\n").pop()})\n`;
+          } else {
+            const out = `${setup.stdout}\n${setup.stderr}`.trim();
+            setupNote = `(Helmsman's automatic Python setup failed with exit code ${setup.exitCode}; your command ran anyway. Setup output:\n${truncate(out || "(no output)", 4000)}\n)\n`;
+          }
+        }
+      }
+      const r = await sbx.run(["sh", "-c", command], input.working_dir ? { workingDir: input.working_dir as string } : undefined, {
         timeoutMs: ((input.timeout_seconds as number | undefined) ?? 120) * 1000,
         signal: ctx.signal,
       });
-      return [
+      if (isSetup && r.exitCode === 0) ctx.sandbox!.pythonReady = true;
+      return setupNote + [
         `exit code: ${r.exitCode}${r.incomplete ? " (output truncated by the sandbox)" : ""}`,
         `--- stdout ---\n${truncate(r.stdout, 30000) || "(empty)"}`,
         `--- stderr ---\n${truncate(r.stderr, 15000) || "(empty)"}`,

@@ -55,6 +55,8 @@ export type PanelToBg =
   | { type: "new" }
   | { type: "send"; chatId: string | null; text: string; tabId: number; mode: PermissionMode }
   | { type: "stop"; chatId: string }
+  /** Drop the last reply and run the last user message again. */
+  | { type: "regenerate"; chatId: string; tabId: number; mode: PermissionMode }
   | { type: "mode"; chatId: string | null; mode: PermissionMode }
   | { type: "permission"; chatId: string; decision: PermissionDecision }
   | { type: "plan"; chatId: string; approved: boolean }

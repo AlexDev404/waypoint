@@ -12,6 +12,7 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
 import { xlsxPreview } from "@/lib/xlsx-preview";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import type { ToolCallView } from "@/agent/loop";
 import type { PermissionDecision, PermissionRequest, PlanRequest, TodoItem } from "@/agent/tools";
 
@@ -233,24 +234,28 @@ function FileCard({ file }: { file: SharedFile }) {
       {(rows?.length || (isImage && url) || preview?.text) && (
         <CardContent>
           {rows?.length ? (
-            <div className="max-h-56 overflow-auto rounded-md border">
-              <table className="w-full text-xs">
+            <div className="overflow-hidden rounded-md border">
+              <ScrollArea horizontal viewportClassName="max-h-56">
+              <table className="w-max min-w-full text-xs">
                 <tbody>
                   {rows.map((r, i) => (
                     <tr key={i} className={cn("border-b last:border-0", i === 0 && "bg-muted font-medium")}>
                       {r.map((c, j) => (
-                        <td key={j} className="max-w-40 truncate px-2 py-1">{c}</td>
+                        <td key={j} className="max-w-56 truncate px-2 py-1">{c}</td>
                       ))}
                     </tr>
                   ))}
                 </tbody>
               </table>
+              </ScrollArea>
               {preview?.caption && <div className="border-t px-2 py-1 text-[11px] text-muted-foreground">{preview.caption}</div>}
             </div>
           ) : isImage && url ? (
             <img src={url} alt={file.name} className="max-h-56 rounded-md border" />
           ) : (
-            <pre className="max-h-40 overflow-auto rounded-md border bg-muted/40 p-2 text-xs whitespace-pre-wrap">{preview?.text}</pre>
+            <ScrollArea className="rounded-md border bg-muted/40" viewportClassName="max-h-40">
+              <pre className="p-2 text-xs whitespace-pre-wrap">{preview?.text}</pre>
+            </ScrollArea>
           )}
         </CardContent>
       )}

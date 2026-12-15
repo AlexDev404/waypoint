@@ -307,6 +307,27 @@ async function onPanelMessage(port: chrome.runtime.Port, msg: PanelToBg) {
     case "stop":
       running.get(msg.chatId)?.controller.abort();
       return;
+    case "regenerate": {
+      const rec = await getChat(msg.chatId);
+      if (!rec || running.has(rec.id)) return;
+      // The last message the user typed: in items, and in history (a user message without tool results).
+      const itemIdx = rec.items.map((it) => it.role).lastIndexOf("user");
+      const histIdx = rec.history.findLastIndex(
+        (m) => m.role === "user" && (typeof m.content === "string" || !m.content.some((b) => b.type === "tool_result")),
+      );
+      if (itemIdx < 0 || histIdx < 0) return;
+      const text = (rec.items[itemIdx] as Extract<Item, { role: "user" }>).text;
+      // Files shared by the replaced reply go with it.
+      const dropped = rec.items.slice(itemIdx).flatMap((it) => (it.role === "assistant" ? it.parts.flatMap((p) => (p.kind === "file" ? [fileKey(p.file.id)] : [])) : []));
+      if (dropped.length) await chrome.storage.local.remove(dropped);
+      rec.items = rec.items.slice(0, itemIdx);
+      rec.history = rec.history.slice(0, histIdx);
+      rec.mode = msg.mode;
+      state.chatId = rec.id;
+      post(port, { type: "chat", chat: viewOf(rec) });
+      startRun(rec, text, msg.tabId);
+      return;
+    }
     case "mode": {
       if (!msg.chatId) return;
       const rec = await getChat(msg.chatId);

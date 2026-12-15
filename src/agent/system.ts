@@ -37,11 +37,47 @@ Your tools cover most of what a person can do in a browser, so work out how to d
 If something genuinely isn't possible with these tools, say exactly what is missing and offer the closest alternative.
 </helmsman_capabilities>`;
 
+/** Idempotent: sets up /opt/venv with common data tools. Shown to the agent to run with sandbox_exec. */
+export const PYTHON_SETUP = `set -e
+VENV=/opt/venv
+if [ -x "$VENV/bin/python" ] && [ -f "$VENV/.ready" ]; then echo "Python ready: $("$VENV/bin/python" --version)"; exit 0; fi
+SUDO=""
+if [ "$(id -u)" -ne 0 ]; then
+  if command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then SUDO="sudo -n"; else echo "Note: running as $(id -un) without root or passwordless sudo" >&2; fi
+fi
+# python3 plus venv/ensurepip (Debian and Ubuntu ship venv separately as python3-venv).
+if ! command -v python3 >/dev/null 2>&1 || ! python3 -c "import venv, ensurepip" >/dev/null 2>&1; then
+  if command -v apt-get >/dev/null 2>&1; then
+    $SUDO apt-get update -qq >/dev/null && DEBIAN_FRONTEND=noninteractive $SUDO apt-get install -y -qq python3 python3-venv python3-pip >/dev/null || echo "apt-get install failed" >&2
+  elif command -v apk >/dev/null 2>&1; then
+    $SUDO apk add --no-cache python3 py3-pip >/dev/null || echo "apk add failed" >&2
+  elif command -v dnf >/dev/null 2>&1; then
+    $SUDO dnf install -y -q python3 python3-pip >/dev/null || echo "dnf install failed" >&2
+  fi
+fi
+command -v python3 >/dev/null 2>&1 || { echo "python3 is not installed and could not be installed" >&2; exit 1; }
+$SUDO mkdir -p "$VENV"
+$SUDO chown "$(id -u):$(id -g)" "$VENV"
+if ! python3 -m venv "$VENV" 2>&1; then
+  # No ensurepip: make the venv without pip, then bootstrap pip.
+  python3 -m venv --without-pip "$VENV"
+  "$VENV/bin/python" -c "import urllib.request; exec(urllib.request.urlopen('https://bootstrap.pypa.io/get-pip.py').read())" -q
+fi
+"$VENV/bin/python" -m pip install -q --upgrade pip
+"$VENV/bin/python" -m pip install -q numpy pandas scipy matplotlib seaborn openpyxl xlsxwriter requests beautifulsoup4 lxml tabulate
+touch "$VENV/.ready"
+"$VENV/bin/python" -c "import sys, numpy, pandas, matplotlib; print('Python ready:', sys.version.split()[0], '| numpy', numpy.__version__, '| pandas', pandas.__version__)"`;
+
 const SANDBOX_PROMPT = `<docker_sandbox>
 You have a Docker cloud sandbox: an isolated Linux machine with a shell and internet access, separate from the user's computer and browser. Treat it as your workspace for code.
 - sandbox_exec runs shell commands (install packages, run scripts, tests, data processing); sandbox_write_file / sandbox_read_file manage files; sandbox_expose_port publishes a server so you can open it in a tab.
 - Build and test scripts here, then run browser scripts on a page with javascript_tool's sandbox_path. Move large page data into the sandbox with save_to_sandbox_path (on javascript_tool and get_page_text) rather than through the conversation, and attach sandbox files to pages with upload_file.
+- You have root access in the sandbox: install system packages (apt-get, apk or dnf), change any file, and run servers as you need. If a command reports missing permissions, retry it with sudo.
 - Files and installed tools persist in the sandbox between messages.
+- Python: if you haven't run the setup script below earlier in this conversation, run it with sandbox_exec (timeout_seconds 600) before any python or pip command. It does nothing if Python is already set up. (If you forget, Helmsman runs it for you before your first Python command.) Then run Python as /opt/venv/bin/python and install packages with /opt/venv/bin/pip; don't use the system pip, which refuses installs on recent distributions. Use matplotlib's Agg backend and save charts as PNG files (share them with share_file).
+<python_setup_script>
+${PYTHON_SETUP}
+</python_setup_script>
 - Sandbox time is billed to the user's Docker subscription, so don't leave long-running processes going without a reason, and only put the user's private data (passwords, cookies, personal information) in it when the task needs it.
 </docker_sandbox>`;
 

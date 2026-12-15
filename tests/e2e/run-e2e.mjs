@@ -80,7 +80,7 @@ try {
   await opt.eval(clickText("Test connection"));
   await sleep(1500);
   const optText = await opt.eval("document.body.innerText");
-  check("Test connection lists models from the server", optText.includes("2 models"), optText.match(/\d+ models/)?.[0] ?? "no model count shown");
+  check("Test connection lists models from the server", optText.includes("122 models"), optText.match(/\d+ models/)?.[0] ?? "no model count shown");
   await opt.eval(clickText("Save"));
   await sleep(800);
   const stored = await opt.eval("chrome.storage.local.get('settings').then(r => r.settings)");
@@ -105,6 +105,23 @@ try {
   const emptyText = await sp.eval("document.body.innerText");
   check("side panel renders the chat (key is set)", emptyText.includes("What should I do in this tab?"), emptyText.slice(0, 80).replace(/\n/g, " | "));
   check("model picker shows the server's model", emptyText.includes("Mock Model"));
+
+  // Model switcher with a long catalog: capped list, search, pick.
+  await sp.eval(`document.querySelector('[title="Switch model"]').click(), true`);
+  await sleep(500);
+  const pick = await sp.eval(`(() => { const p = document.querySelector('[data-slot="combobox-content"]'); return { rows: p?.querySelectorAll('[role="option"]').length ?? 0, text: p?.innerText ?? "" } })()`);
+  check("model picker caps a 122-model list", pick.rows === 40 && /Showing 40 of 122/.test(pick.text), `${pick.rows} rows; ${pick.text.match(/Showing[^\n]*/)?.[0] ?? "no footer"}`);
+  await sp.eval(`(() => { const i = document.querySelector('[data-slot="combobox-content"] input'); i.focus(); document.execCommand("insertText", false, "gamma 11"); return true })()`);
+  await sleep(400);
+  const found = await sp.eval(`[...document.querySelectorAll('[data-slot="combobox-content"] [role="option"]')].map((o) => o.innerText.split("\\n")[0])`);
+  check("model search narrows the list", found.length > 0 && found.length < 10 && found.every((t) => /Gamma 11/.test(t)), JSON.stringify(found));
+  await sp.eval(`[...document.querySelectorAll('[data-slot="combobox-content"] [role="option"]')].find((o) => o.innerText.startsWith("Vendor Gamma 110"))?.click(), true`);
+  await sleep(500);
+  const picked = await sp.eval("chrome.storage.local.get('settings').then(r => r.settings.model)");
+  check("picking a model saves it", picked === "vendor-gamma-110", picked);
+  // Back to the scripted model for the rest of the run.
+  await sp.eval(`chrome.storage.local.get('settings').then(r => chrome.storage.local.set({ settings: { ...r.settings, model: 'mock-model' } }))`);
+  await sleep(500);
   await shot(sp, "sidepanel-empty.png");
 
   // ---- 3. Run the agent; close the panel mid-task and reopen it ----
@@ -280,6 +297,23 @@ try {
   const dl = await sp2.eval(`JSON.stringify(window.__dl)`);
   check("Download saves under the file's real name", /"filename":"test\.xlsx"/.test(dl) && /blob:/.test(dl), dl.slice(0, 160));
   await shot(sp2, "sidepanel-toolbox.png");
+
+  // Regenerate the toolbox reply: same prompt runs again, old reply replaced.
+  const before = requests.filter((r) => r.path?.startsWith?.("/v1/messages") || r.url?.startsWith?.("/v1/messages")).length;
+  await sp2.eval(clickText("Regenerate"));
+  let regenDone = false;
+  for (let i = 0; i < 120 && !regenDone; i++) {
+    await sleep(300);
+    await sp2.eval(clickText("Allow on this site"));
+    const t = await sp2.eval("document.body.innerText");
+    regenDone = !t.includes("Thinking") && t.includes("Toolbox done.") && t.includes("Regenerate");
+  }
+  const after = requests.filter((r) => r.path?.startsWith?.("/v1/messages") || r.url?.startsWith?.("/v1/messages")).length;
+  const regenText = await sp2.eval("document.body.innerText");
+  const userCount = regenText.split("Exercise the toolbox on this page.").length - 1;
+  const doneCount = regenText.split("Toolbox done.").length - 1;
+  check("Regenerate re-runs the last message and replaces the reply", regenDone && after > before && userCount === 1 && doneCount === 1, `requests ${before}→${after}, prompt shown ${userCount}×, reply shown ${doneCount}×`);
+  await shot(sp2, "sidepanel-regenerate.png");
 
   check("no page or extension errors", errors.length === 0, errors.slice(0, 3).join(" ; "));
 } catch (e) {
