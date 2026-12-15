@@ -138,7 +138,7 @@ try {
     sawCard = (await sp.eval("document.body.innerText")).includes("Allow this action?");
   }
   check("permission card shown", sawCard);
-  check("overlay on the page while working", await page0.eval("!!document.getElementById('__helmsman_overlay')"));
+  check("overlay on the page while working", await page0.eval("!!document.getElementById('__waypoint_overlay')"));
   await shot(page0, "page-working.png");
   await shot(sp, "sidepanel-permission.png");
 
@@ -163,13 +163,13 @@ try {
   const finalText = await sp2.eval("document.body.innerText");
   check("agent run finished after reopening", done, finalText.split("\n").slice(-5).join(" | "));
   check("approved from the reopened panel", approvals >= 1, `${approvals} approval(s)`);
-  check("action log shown", /Used Helmsman \(\d+ actions\)/.test(finalText), finalText.match(/Used Helmsman \(\d+ actions?\)/)?.[0] ?? "missing");
+  check("action log shown", /Used Waypoint \(\d+ actions\)/.test(finalText), finalText.match(/Used Waypoint \(\d+ actions?\)/)?.[0] ?? "missing");
   // Expand the log for the screenshot.
-  await sp2.eval(`[...document.querySelectorAll("button")].find((b) => b.textContent.startsWith("Used Helmsman"))?.click(), true`);
+  await sp2.eval(`[...document.querySelectorAll("button")].find((b) => b.textContent.startsWith("Used Waypoint"))?.click(), true`);
   await sleep(400);
   await shot(sp2, "sidepanel-done.png");
   await sleep(800);
-  check("overlay removed when done", !(await page0.eval("!!document.getElementById('__helmsman_overlay')")));
+  check("overlay removed when done", !(await page0.eval("!!document.getElementById('__waypoint_overlay')")));
   const saved = await opt.eval("chrome.storage.local.get('chats').then(r => r.chats)");
   check("chat saved to storage", saved?.length === 1 && saved[0].status === "idle", JSON.stringify(saved?.map((c) => ({ title: c.title, status: c.status }))));
 
@@ -251,7 +251,7 @@ try {
   const status2 = await page0.eval("document.getElementById('status').textContent");
   check("script from the sandbox ran on the page", status2 === "Order placed for sandbox@example.com", status2);
   check("port published and URL returned", sbText.includes(".sandbox.example"), sbText.match(/https:\/\/\S+sandbox\.example/)?.[0] ?? "");
-  await sp2.eval(`[...document.querySelectorAll("button")].find((b) => b.textContent.startsWith("Used Helmsman"))?.click(), true`);
+  await sp2.eval(`[...document.querySelectorAll("button")].find((b) => b.textContent.startsWith("Used Waypoint"))?.click(), true`);
   await sleep(300);
   await shot(sp2, "sidepanel-sandbox.png");
 
@@ -279,18 +279,18 @@ try {
   }
   const tbText = await sp2.eval("document.body.innerText");
   check("toolbox task finished", tbDone, tbText.split("\n").slice(-3).join(" | ").slice(0, 200));
-  check("web_fetch read the page as text", /Title: Helmsman test shop/.test(tbText) && tbText.includes("Test shop"));
+  check("web_fetch read the page as text", /Title: Waypoint test shop/.test(tbText) && tbText.includes("Test shop"));
   check("click that opens a dialog reports it (no hang)", /opened a confirm dialog: "Delete everything\?"/.test(tbText));
   check("handle_dialog dismissed it", tbText.includes('Dismissed the confirm dialog "Delete everything?"'));
   check("upload_file attached the file", /uploaded notes\.txt 5/.test(tbText), tbText.match(/uploaded [^|]{0,30}/)?.[0] ?? "");
-  check("read_console_messages saw the page's console", /\[warning\] helmsman-check|\[warn\] helmsman-check/.test(tbText), tbText.match(/\[[a-z]+\] helmsman-check/)?.[0] ?? "");
+  check("read_console_messages saw the page's console", /\[warning\] waypoint-check|\[warn\] waypoint-check/.test(tbText), tbText.match(/\[[a-z]+\] waypoint-check/)?.[0] ?? "");
   await sleep(800);
   const cardText = (name) => sp2.eval(`document.querySelector('[data-file="${name}"]')?.innerText ?? ""`);
   const csvCard = await cardText("spam_review.csv");
   check("share_file shows a CSV card with a preview", csvCard.includes("spam_review.csv") && csvCard.includes("Shop, Inc"), csvCard.replace(/\s+/g, " ").slice(0, 120));
   const xlsxCard = await cardText("test.xlsx");
   check("xlsx card previews the sheet as a table (not raw bytes)", xlsxCard.includes("Quick Pick") && xlsxCard.includes("Review") && !xlsxCard.includes("PK"), xlsxCard.replace(/\s+/g, " ").slice(0, 120));
-  // Headless Chrome cancels extension downloads, so record what Helmsman asks Chrome to save.
+  // Headless Chrome cancels extension downloads, so record what Waypoint asks Chrome to save.
   await sp2.eval(`(window.__dl = [], chrome.downloads.download = async (o) => (window.__dl.push(o), 1), true)`);
   await sp2.eval(`[...document.querySelector('[data-file="test.xlsx"]').querySelectorAll("button")].find((b) => b.textContent.includes("Download")).click(), true`);
   await sleep(300);

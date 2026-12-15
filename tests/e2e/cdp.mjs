@@ -15,7 +15,7 @@ export const CHROME =
   ].find((p) => fs.existsSync(p));
 
 export async function launch({ port = 9333, extensionDir, extraArgs = [] } = {}) {
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "helmsman-e2e-"));
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "waypoint-e2e-"));
   const args = [
     "--headless=new", `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`,
     "--no-first-run", "--no-default-browser-check", "--disable-search-engine-choice-screen",
@@ -86,7 +86,7 @@ export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Launch over --remote-debugging-pipe (required for Extensions.loadUnpacked). */
 export async function launchPipe({ extensionDir, downloadDir } = {}) {
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "helmsman-e2e-"));
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "waypoint-e2e-"));
   if (downloadDir) {
     fs.mkdirSync(path.join(profile, "Default"), { recursive: true });
     fs.writeFileSync(path.join(profile, "Default", "Preferences"), JSON.stringify({ download: { default_directory: downloadDir, prompt_for_download: false } }));

@@ -12,7 +12,7 @@ export interface ModelOption {
 }
 
 const LIMIT = 40;
-const RECENT_KEY = "helmsman.recentModels";
+const RECENT_KEY = "waypoint.recentModels";
 
 function recentModels(): string[] {
   try {

@@ -147,7 +147,7 @@ export function Options() {
       <div className="flex items-center gap-3">
         <img src="/icons/48.png" alt="" className="size-10" />
         <div>
-          <h1 className="text-xl font-semibold">Helmsman settings</h1>
+          <h1 className="text-xl font-semibold">Waypoint settings</h1>
           <p className="text-sm text-muted-foreground">Stored only in this browser. Prompts loaded from {(prompts as { source: string }).source}.</p>
         </div>
       </div>
@@ -368,7 +368,7 @@ export function Options() {
           />
           <ToggleRow
             label="Tool-usage prompt"
-            hint="Adds chrome_ext_tool_usage_prompt (always keep a TodoWrite list). It also mentions WebSearch/WebFetch, which Helmsman doesn't provide."
+            hint="Adds chrome_ext_tool_usage_prompt (always keep a TodoWrite list). It also mentions WebSearch/WebFetch, which Waypoint doesn't provide."
             checked={form.includeToolUsagePrompt}
             onChange={(v) => set("includeToolUsagePrompt", v)}
           />

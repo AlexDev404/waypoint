@@ -11,9 +11,9 @@ import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const out = path.resolve(here, "../src/prompts/prompts.json");
-const src = process.argv[2] ?? process.env.HELMSMAN_PROMPTS;
+const src = process.argv[2] ?? process.env.WAYPOINT_PROMPTS;
 if (!src) {
-  console.error("usage: npm run prompts -- <prompts.md>   (or set HELMSMAN_PROMPTS)");
+  console.error("usage: npm run prompts -- <prompts.md>   (or set WAYPOINT_PROMPTS)");
   process.exit(1);
 }
 const md = fs.readFileSync(src, "utf8").replace(/\r\n/g, "\n");

@@ -1,5 +1,5 @@
 // Page-side half of the browser engine. Injected on demand into the top frame
-// (isolated world) by chrome.scripting; exposes window.__helmsman, which the side
+// (isolated world) by chrome.scripting; exposes window.__waypoint, which the side
 // panel calls through chrome.scripting.executeScript. No imports: this file is
 // bundled into one classic script.
 
@@ -304,7 +304,7 @@ function scrollToRef(ref: string): string {
 // mouse (pointer-events: none) except the Stop button, so the agent's real input
 // events reach the page underneath.
 
-const HOST_ID = "__helmsman_overlay";
+const HOST_ID = "__waypoint_overlay";
 const ACCENT = "217, 119, 87";
 const OVERLAY_CSS = `
 :host { all: initial; }
@@ -327,7 +327,7 @@ const OVERLAY_CSS = `
 .stop:hover { background: rgba(255,255,255,.24); }
 .hidden { display: none !important; }
 `;
-// macOS-style arrow: black fill, white border, soft shadow. Helmsman's own touch is
+// macOS-style arrow: black fill, white border, soft shadow. Waypoint's own touch is
 // the outer outline in the accent colour (plus a faint accent glow in .pointer).
 const ARROW = "M5 3 L5 22.5 L9.6 18.2 L12.6 25 L16 23.5 L13.1 16.9 L19.6 16.9 Z";
 const POINTER_TIP = { x: 5, y: 3 }; // where the arrow points, inside the 28px icon
@@ -347,7 +347,7 @@ function ensureOverlay() {
   host.setAttribute("aria-hidden", "true");
   const root = host.attachShadow({ mode: "closed" });
   root.innerHTML = `<style>${OVERLAY_CSS}</style><div class="vignette"></div><div class="pointer">${POINTER_SVG}</div>
-    <div class="pill"><span class="dot"></span><span>Helmsman is working</span><button class="stop" type="button">Stop</button></div>`;
+    <div class="pill"><span class="dot"></span><span>Waypoint is working</span><button class="stop" type="button">Stop</button></div>`;
   root.querySelector(".stop")!.addEventListener("click", () => {
     chrome.runtime.sendMessage({ type: "stop-from-page" }).catch(() => {});
   });
@@ -394,6 +394,6 @@ function pointerTo(x: number, y: number, ripple = false): Promise<void> {
   );
 }
 
-(globalThis as unknown as { __helmsman: unknown }).__helmsman = {
+(globalThis as unknown as { __waypoint: unknown }).__waypoint = {
   readPage, find, pageText, formInput, refCenter, scrollToRef, indicator, overlayVisible, pointerTo, setFiles,
 };

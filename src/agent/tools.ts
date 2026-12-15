@@ -210,7 +210,7 @@ const descriptions: Record<ToolName, string> = {
   tabs_close: "Close a tab in this chat's tab group.",
   upload_file: "Attach a file to a file-upload field on the page, from text content or a file in the Docker sandbox.",
   handle_dialog: "Accept or dismiss a JavaScript alert/confirm/prompt dialog that is blocking the page. Tools report when one is open.",
-  read_console_messages: "Read the tab's console output and uncaught errors (captured from when Helmsman first worked in the tab). Useful for debugging scripts you run in the page.",
+  read_console_messages: "Read the tab's console output and uncaught errors (captured from when Waypoint first worked in the tab). Useful for debugging scripts you run in the page.",
   update_plan: promptTools.update_plan?.description ?? "Present a plan to the user for approval before proceeding.",
   TodoWrite: promptTools.TodoWrite?.description ?? "Create and update a task list for multi-step work.",
 };
@@ -308,7 +308,7 @@ const SANDBOX_DOMAIN = "Docker Sandboxes";
 
 /** The chat's sandbox, asking first (in ask mode) before one is created and billed. */
 async function sandboxFor(ctx: ToolContext) {
-  if (!ctx.sandbox) throw new Error("No Docker sandbox is set up. The user can enable one in Helmsman's Settings.");
+  if (!ctx.sandbox) throw new Error("No Docker sandbox is set up. The user can enable one in Waypoint's Settings.");
   if (!(await ctx.sandbox.exists())) await permit(ctx, "sandbox", "start a Docker cloud sandbox (billed to your Docker subscription)", SANDBOX_DOMAIN);
   try {
     return await ctx.sandbox.get();
@@ -423,10 +423,10 @@ export async function runTool(name: string, rawInput: unknown, ctx: ToolContext)
           const setup = await sbx.run(["sh", "-c", PYTHON_SETUP], undefined, { timeoutMs: 600_000, signal: ctx.signal });
           if (setup.exitCode === 0) {
             s.pythonReady = true;
-            setupNote = `(Helmsman first ran the Python setup script: ${setup.stdout.trim().split("\n").pop()})\n`;
+            setupNote = `(Waypoint first ran the Python setup script: ${setup.stdout.trim().split("\n").pop()})\n`;
           } else {
             const out = `${setup.stdout}\n${setup.stderr}`.trim();
-            setupNote = `(Helmsman's automatic Python setup failed with exit code ${setup.exitCode}; your command ran anyway. Setup output:\n${truncate(out || "(no output)", 4000)}\n)\n`;
+            setupNote = `(Waypoint's automatic Python setup failed with exit code ${setup.exitCode}; your command ran anyway. Setup output:\n${truncate(out || "(no output)", 4000)}\n)\n`;
           }
         }
       }
@@ -546,7 +546,7 @@ export async function runTool(name: string, rawInput: unknown, ctx: ToolContext)
         limit: input.limit as number | undefined,
         clear: input.clear as boolean | undefined,
       });
-      if (!entries.length) return "No console messages captured yet (capture starts when Helmsman first works in the tab; reload the page to see load-time messages).";
+      if (!entries.length) return "No console messages captured yet (capture starts when Waypoint first works in the tab; reload the page to see load-time messages).";
       return truncate(entries.map((e) => `[${e.level}] ${e.text}${e.url ? `  (${e.url.split("/").pop()})` : ""}`).join("\n"), 30000);
     }
 

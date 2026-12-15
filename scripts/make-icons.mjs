@@ -1,4 +1,4 @@
-// Draws the Helmsman icon (a ship's wheel) into public/icons/{16,32,48,128}.png.
+// Draws the Waypoint icon (a map pin) into public/icons/{16,32,48,128}.png.
 // Pure Node: a tiny PNG encoder over zlib, with 4x4 supersampling for anti-aliasing.
 import fs from "node:fs";
 import path from "node:path";
@@ -11,21 +11,21 @@ fs.mkdirSync(outDir, { recursive: true });
 const BG = [217, 119, 87]; // warm orange tile
 const FG = [255, 255, 255];
 
-// Coverage of the wheel at a point in unit space (-1..1). Returns true if inked.
+// Coverage of the map pin at a point in unit space (-1..1, y down). Returns true if inked.
+// A circle head joined by tangent lines to a point below, with a round hole in the head.
+const HEAD = { x: 0, y: -0.2, r: 0.46 };
+const TIP = { x: 0, y: 0.74 };
+const HOLE = 0.17;
 function inked(x, y) {
-  const r = Math.hypot(x, y);
-  const a = Math.atan2(y, x);
-  if (r >= 0.5 && r <= 0.64) return true; // rim
-  if (r <= 0.17) return true; // hub
-  for (let k = 0; k < 8; k++) {
-    const t = (k * Math.PI) / 4;
-    // distance from the spoke line through the centre at angle t
-    const d = Math.abs(Math.sin(a - t)) * r;
-    const along = Math.cos(a - t) * r;
-    if (along > 0 && along <= 0.86 && d <= 0.055) return true; // spoke + handle shaft
-    if (along > 0.7 && along <= 0.9 && d <= 0.09) return true; // handle knob
-  }
-  return false;
+  const dx = x - HEAD.x, dy = y - HEAD.y;
+  const d = Math.hypot(dx, dy);
+  if (d <= HOLE) return false;
+  if (d <= HEAD.r) return true;
+  // Cone from the tip, tangent to the head circle.
+  const L = TIP.y - HEAD.y;
+  const tan = HEAD.r / Math.sqrt(L * L - HEAD.r * HEAD.r);
+  const tangentY = HEAD.y + (HEAD.r * HEAD.r) / L; // where the tangent lines touch the circle
+  return y >= tangentY && y <= TIP.y && Math.abs(x - TIP.x) <= (TIP.y - y) * tan;
 }
 
 function tile(x, y) {

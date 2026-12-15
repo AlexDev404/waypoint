@@ -1,4 +1,4 @@
-# Helmsman
+# Waypoint
 
 A browser agent in Chrome's side panel. It sees and drives your tabs (screenshots, clicks,
 typing, navigation, forms, scripts) using Claude through **your own Anthropic API key** or any
@@ -56,14 +56,14 @@ whose browser/worker build runs in the extension's service worker.
 | Tools | `src/agent/tools.ts` | Browser: `computer`, `navigate`, `read_page`, `find`, `get_page_text`, `form_input`, `upload_file`, `handle_dialog`, `javascript_tool`, `read_console_messages`. Tabs: `tabs_context`, `tabs_create`, `tabs_close`. Web: `web_fetch`, server-side `web_search` (Auto/On/Off). Planning: `update_plan`, `TodoWrite`. Sandbox tools when enabled. Inputs are Zod schemas (also the JSON Schema sent to the API) and are validated before running. |
 | Browser engine | `src/browser/cdp.ts` | Chrome DevTools Protocol via `chrome.debugger`: screenshots (scaled so coordinates map back exactly), real mouse/keyboard/scroll input, JavaScript unaffected by page CSP. |
 | Page side | `src/content/content.ts` | Accessibility tree with stable `ref_N` IDs, element search, page text, form filling, and the working overlay (vignette, animated pointer with click ripple, Stop pill), hidden during screenshots. |
-| UI | `src/sidepanel`, `src/options` | Chat with a "Used Helmsman (N actions)" log, activity spinner, permission and plan cards, todo list, chat history, settings. |
+| UI | `src/sidepanel`, `src/options` | Chat with a "Used Waypoint (N actions)" log, activity spinner, permission and plan cards, todo list, chat history, settings. |
 
 **Permissions.** "Ask before acting" lets reading tools run freely and asks per site before
 clicking, typing, navigating to a new site, filling forms, running scripts or opening tabs
 (Allow once / Allow on this site / Deny). Approving a plan pre-approves its sites. "Act without
 asking" skips the prompts. Tools can only touch tabs in the chat's tab group.
 
-**Custom servers.** For a custom base URL Helmsman also sends `x-api-key` (SDK 1.x sends
+**Custom servers.** For a custom base URL Waypoint also sends `x-api-key` (SDK 1.x sends
 `Authorization: Bearer`) and rewrites the `Origin` header to the server's own origin via a
 `declarativeNetRequest` rule, since some servers reject `chrome-extension://` origins. A custom
 server receives your key and everything the agent sends, including page contents.

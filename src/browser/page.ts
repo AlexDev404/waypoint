@@ -1,4 +1,4 @@
-// Calls into the content script (window.__helmsman) and manages the agent's tab group.
+// Calls into the content script (window.__waypoint) and manages the agent's tab group.
 import { isControllableUrl } from "./cdp";
 
 type PageApi = {
@@ -19,7 +19,7 @@ async function ensureInjected(tabId: number): Promise<void> {
   if (!isControllableUrl(tab.url)) throw new Error(`Chrome doesn't allow extensions to read ${tab.url}. Navigate to a regular web page first.`);
   const [probe] = await chrome.scripting.executeScript({
     target: { tabId },
-    func: () => typeof (globalThis as unknown as { __helmsman?: unknown }).__helmsman === "object",
+    func: () => typeof (globalThis as unknown as { __waypoint?: unknown }).__waypoint === "object",
   });
   if (!probe?.result) await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
 }
@@ -33,7 +33,7 @@ export async function callPage<K extends keyof PageApi>(tabId: number, method: K
     // async: page methods may return promises (e.g. the pointer animation); executeScript awaits them.
     func: async (m: string, a: unknown[]) => {
       try {
-        const api = (globalThis as unknown as { __helmsman: Record<string, (...x: unknown[]) => unknown> }).__helmsman;
+        const api = (globalThis as unknown as { __waypoint: Record<string, (...x: unknown[]) => unknown> }).__waypoint;
         return { ok: true, value: await api[m](...a) };
       } catch (e) {
         return { ok: false, error: e instanceof Error ? e.message : String(e) };
@@ -127,7 +127,7 @@ export class TabSession {
       const ids = [...this.tabs];
       if (this.groupId === undefined) {
         this.groupId = await chrome.tabs.group({ tabIds: ids as [number, ...number[]] });
-        await chrome.tabGroups.update(this.groupId, { title: "Helmsman", color: "orange" });
+        await chrome.tabGroups.update(this.groupId, { title: "Waypoint", color: "orange" });
       } else {
         await chrome.tabs.group({ groupId: this.groupId, tabIds: ids as [number, ...number[]] });
       }

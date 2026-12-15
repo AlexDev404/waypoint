@@ -40,7 +40,7 @@ docker.globalFiles.set("/work/test.xlsx", makeXlsx([["Sender", "Subject", "Verdi
 
 function sandboxResource(base, uid, status = "running") {
   return {
-    name: `sandboxes/${uid}`, uid, displayName: `helmsman-${uid.slice(0, 6)}`,
+    name: `sandboxes/${uid}`, uid, displayName: `waypoint-${uid.slice(0, 6)}`,
     core: {
       status, etag: `"${uid}-1"`, imageRef: "ubuntu:24.04", resources: { cpus: 2, memoryMib: "4096" },
       endpoint: {
@@ -119,8 +119,8 @@ function handleDocker(req, res, body, base) {
     const fsKey = (p) => `${uid}:${p}`;
     if (path === "/v1/processes/exec" && req.method === "POST") {
       const { cmd = [], env = {} } = JSON.parse(body || "{}");
-      if (cmd[0] === "sh" && env.HELMSMAN_B64 !== undefined && /base64 -d/.test(cmd[2])) {
-        const data = Buffer.from(env.HELMSMAN_B64, "base64");
+      if (cmd[0] === "sh" && env.WAYPOINT_B64 !== undefined && /base64 -d/.test(cmd[2])) {
+        const data = Buffer.from(env.WAYPOINT_B64, "base64");
         const key = fsKey(cmd[4]);
         docker.files.set(key, / >> /.test(cmd[2]) ? Buffer.concat([docker.files.get(key) ?? Buffer.alloc(0), data]) : data);
         return json(200, { exitCode: 0, stdout: "", stderr: "", incomplete: false });
@@ -222,8 +222,8 @@ export function startMock(port, logFile) {
             [{ type: "tool_use", id: "tb_2", name: "computer", input: { action: "left_click", ref: confirmRef } }],
             [{ type: "tool_use", id: "tb_3", name: "handle_dialog", input: { action: "dismiss" } }],
             [{ type: "tool_use", id: "tb_4", name: "upload_file", input: { ref: uploadRef, file_name: "notes.txt", content: "hello" } }],
-            [{ type: "tool_use", id: "tb_5", name: "javascript_tool", input: { code: "console.warn('helmsman-check'); return document.getElementById('status').textContent;" } }],
-            [{ type: "tool_use", id: "tb_6", name: "read_console_messages", input: { pattern: "helmsman-check" } }],
+            [{ type: "tool_use", id: "tb_5", name: "javascript_tool", input: { code: "console.warn('waypoint-check'); return document.getElementById('status').textContent;" } }],
+            [{ type: "tool_use", id: "tb_6", name: "read_console_messages", input: { pattern: "waypoint-check" } }],
             [{ type: "tool_use", id: "tb_8", name: "share_file", input: { file_name: "test.xlsx", sandbox_path: "/work/test.xlsx", description: "Excel test" } }],
             [{ type: "tool_use", id: "tb_7", name: "share_file", input: { file_name: "spam_review.csv", content: "#,Sender,Verdict\n1,Docker,Not spam\n2,\"Shop, Inc\",Spam\n", description: "Inbox spam review" } }],
           ];

@@ -3,7 +3,7 @@ import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
   CheckIcon, ChevronDownIcon, DownloadIcon, ExternalLinkIcon, FileIcon, FileSpreadsheetIcon, ChevronRightIcon, CircleDashedIcon, CircleIcon, CircleXIcon, ListTodoIcon,
-  Loader2Icon, MapIcon, PauseCircleIcon, ShieldAlertIcon, ShipWheelIcon, TriangleAlertIcon,
+  Loader2Icon, MapIcon, PauseCircleIcon, ShieldAlertIcon, CompassIcon, TriangleAlertIcon,
 } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -90,7 +90,7 @@ function toolLabels(c: ToolCallView): { done: React.ReactNode; active: string } 
 function Activity({ label }: { label: string }) {
   return (
     <div className="flex items-center gap-2 text-sm text-muted-foreground">
-      <ShipWheelIcon className="size-4 animate-spin text-primary [animation-duration:2.2s]" />
+      <CompassIcon className="size-4 animate-spin text-primary [animation-duration:2.2s]" />
       <span className="animate-pulse">{label}…</span>
     </div>
   );
@@ -292,7 +292,7 @@ function ActionLog({ parts, count }: { parts: Part[]; count: number }) {
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
       <CollapsibleTrigger className="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-sm text-muted-foreground hover:text-foreground">
-        Used Helmsman ({count} action{count === 1 ? "" : "s"})
+        Used Waypoint ({count} action{count === 1 ? "" : "s"})
         <ChevronDownIcon className={cn("size-4 transition-transform", open && "rotate-180")} />
       </CollapsibleTrigger>
       <CollapsibleContent>
@@ -390,7 +390,7 @@ export function PermissionCard({ req, onDecide }: { req: PermissionRequest; onDe
           <ShieldAlertIcon className="size-4 text-amber-600" /> Allow this action?
         </CardTitle>
         <CardDescription>
-          Helmsman wants to <span className="font-medium text-foreground">{req.action}</span> on <Badge variant="secondary">{req.domain || "this page"}</Badge>
+          Waypoint wants to <span className="font-medium text-foreground">{req.action}</span> on <Badge variant="secondary">{req.domain || "this page"}</Badge>
         </CardDescription>
       </CardHeader>
       <CardFooter className="flex flex-wrap gap-2">
@@ -498,7 +498,7 @@ export function SetupNeeded() {
         <ShieldAlertIcon />
         <AlertTitle>Add an API key to start</AlertTitle>
         <AlertDescription>
-          <p className="mb-3">Helmsman uses your Anthropic API key, or an Anthropic-compatible server.</p>
+          <p className="mb-3">Waypoint uses your Anthropic API key, or an Anthropic-compatible server.</p>
           <Button size="sm" onClick={() => chrome.runtime.openOptionsPage()}>Open settings</Button>
         </AlertDescription>
       </Alert>

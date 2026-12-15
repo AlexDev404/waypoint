@@ -66,8 +66,8 @@ export async function writeSandboxFile(sbx: Sandbox, path: string, content: stri
     const part = bytes.subarray(i, i + CHUNK);
     for (let j = 0; j < part.length; j += 0x8000) bin += String.fromCharCode(...part.subarray(j, j + 0x8000));
     const r = await sbx.run(
-      ["sh", "-c", `${i === 0 && dir ? 'mkdir -p "$2" && ' : ""}printf %s "$HELMSMAN_B64" | base64 -d ${i === 0 ? ">" : ">>"} "$1"`, "sh", path, dir],
-      { env: { HELMSMAN_B64: btoa(bin) } },
+      ["sh", "-c", `${i === 0 && dir ? 'mkdir -p "$2" && ' : ""}printf %s "$WAYPOINT_B64" | base64 -d ${i === 0 ? ">" : ">>"} "$1"`, "sh", path, dir],
+      { env: { WAYPOINT_B64: btoa(bin) } },
     );
     if (r.exitCode !== 0) throw new Error(`Couldn't write ${path}: ${r.stderr.trim() || `exit code ${r.exitCode}`}`);
   }
@@ -97,8 +97,8 @@ export async function createSandbox(client: Sandboxes, opts: { kitRef: string; i
   const kit = opts.kitRef.trim();
   const common = {
     resources: opts.size,
-    displayNamePrefix: "helmsman",
-    labels: { app: "helmsman", scope: opts.label },
+    displayNamePrefix: "waypoint",
+    labels: { app: "waypoint", scope: opts.label },
   };
   if (!kit) return (await client.create({ ...common, imageRef: opts.imageRef })).waitUntilRunning({ timeoutMs: 180_000 });
   try {

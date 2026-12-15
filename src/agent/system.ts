@@ -26,7 +26,7 @@ function fill(template: string, vars: Record<string, string>): string {
   return template.replace(/\{\{(\w+)\}\}/g, (all, k: string) => vars[k] ?? all);
 }
 
-const CAPABILITIES_PROMPT = (o: { sandbox: boolean; webSearch: boolean }) => `<helmsman_capabilities>
+const CAPABILITIES_PROMPT = (o: { sandbox: boolean; webSearch: boolean }) => `<waypoint_capabilities>
 Your tools cover most of what a person can do in a browser, so work out how to do a task before deciding it can't be done:
 - Pages: read_page / find / get_page_text to understand them; computer for real mouse, keyboard, scrolling and screenshots; form_input for fields; upload_file to attach files; handle_dialog for alert/confirm/prompt dialogs.
 - Scripts: javascript_tool runs any JavaScript in the page (not blocked by the page's CSP) and returns its result; use it for data extraction, bulk edits, and controls that are awkward to click. read_console_messages shows the page's console output and errors for debugging.
@@ -35,7 +35,7 @@ Your tools cover most of what a person can do in a browser, so work out how to d
 - Files: share_file puts a file in the chat that the user can preview, download or open (CSV spreadsheets, HTML reports, Markdown, JSON, images${o.sandbox ? "; build .xlsx, .pdf or charts in the sandbox and share them by sandbox_path" : ""}). When the user asks for a spreadsheet, export, document or artifact, make the file and share it; don't paste the data into the reply instead.${o.sandbox ? `
 - Code: you have a Docker cloud sandbox (an isolated Linux machine). See docker_sandbox below.` : ""}
 If something genuinely isn't possible with these tools, say exactly what is missing and offer the closest alternative.
-</helmsman_capabilities>`;
+</waypoint_capabilities>`;
 
 /** Idempotent: sets up /opt/venv with common data tools. Shown to the agent to run with sandbox_exec. */
 export const PYTHON_SETUP = `set -e
@@ -74,7 +74,7 @@ You have a Docker cloud sandbox: an isolated Linux machine with a shell and inte
 - Build and test scripts here, then run browser scripts on a page with javascript_tool's sandbox_path. Move large page data into the sandbox with save_to_sandbox_path (on javascript_tool and get_page_text) rather than through the conversation, and attach sandbox files to pages with upload_file.
 - You have root access in the sandbox: install system packages (apt-get, apk or dnf), change any file, and run servers as you need. If a command reports missing permissions, retry it with sudo.
 - Files and installed tools persist in the sandbox between messages.
-- Python: if you haven't run the setup script below earlier in this conversation, run it with sandbox_exec (timeout_seconds 600) before any python or pip command. It does nothing if Python is already set up. (If you forget, Helmsman runs it for you before your first Python command.) Then run Python as /opt/venv/bin/python and install packages with /opt/venv/bin/pip; don't use the system pip, which refuses installs on recent distributions. Use matplotlib's Agg backend and save charts as PNG files (share them with share_file).
+- Python: if you haven't run the setup script below earlier in this conversation, run it with sandbox_exec (timeout_seconds 600) before any python or pip command. It does nothing if Python is already set up. (If you forget, Waypoint runs it for you before your first Python command.) Then run Python as /opt/venv/bin/python and install packages with /opt/venv/bin/pip; don't use the system pip, which refuses installs on recent distributions. Use matplotlib's Agg backend and save charts as PNG files (share them with share_file).
 <python_setup_script>
 ${PYTHON_SETUP}
 </python_setup_script>

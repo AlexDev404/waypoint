@@ -11,7 +11,7 @@ export default defineConfig({
     lib: {
       entry: fileURLToPath(new URL("./src/content/content.ts", import.meta.url)),
       formats: ["iife"],
-      name: "HelmsmanContent",
+      name: "WaypointContent",
       fileName: () => "content.js",
     },
   },

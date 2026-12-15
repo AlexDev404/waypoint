@@ -202,7 +202,7 @@ export function App() {
                 send(input);
               }
             }}
-            placeholder={running ? "Working… it keeps going if you close this panel" : "Ask Helmsman to do something in this tab"}
+            placeholder={running ? "Working… it keeps going if you close this panel" : "Ask Waypoint to do something in this tab"}
             rows={2}
             className="max-h-40 min-h-0 resize-none border-none bg-transparent shadow-none focus-visible:ring-0"
           />
