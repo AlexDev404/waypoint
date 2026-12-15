@@ -82,7 +82,13 @@ function handleDocker(req, res, body, base) {
     if (!String(claims.sub ?? "").startsWith(`scoped:${uid}`)) return json(403, { code: "permission_denied", message: "a scoped endpoint credential is required" });
     const fsKey = (p) => `${uid}:${p}`;
     if (path === "/v1/processes/exec" && req.method === "POST") {
-      const { cmd = [] } = JSON.parse(body || "{}");
+      const { cmd = [], env = {} } = JSON.parse(body || "{}");
+      if (cmd[0] === "sh" && env.HELMSMAN_B64 !== undefined && /base64 -d/.test(cmd[2])) {
+        const data = Buffer.from(env.HELMSMAN_B64, "base64");
+        const key = fsKey(cmd[4]);
+        docker.files.set(key, / >> /.test(cmd[2]) ? Buffer.concat([docker.files.get(key) ?? Buffer.alloc(0), data]) : data);
+        return json(200, { exitCode: 0, stdout: "", stderr: "", incomplete: false });
+      }
       let stdout = "", stderr = "", exitCode = 0;
       if (cmd[0] === "mkdir" || cmd[0] === "chmod") stdout = "";
       else if (cmd[0] === "sh" && cmd[1] === "-c") {

@@ -4,7 +4,7 @@ import prompts from "@/prompts/prompts.json";
 import * as cdp from "@/browser/cdp";
 import { callPage, movePointer, waitForLoad, withOverlayHidden, type TabSession } from "@/browser/page";
 import type { SandboxSession } from "@/sandbox/session";
-import { describeSandboxError, exposePort } from "@/sandbox/docker";
+import { describeSandboxError, exposePort, writeSandboxFile } from "@/sandbox/docker";
 
 // ---------- shared types ----------
 
@@ -279,9 +279,7 @@ function htmlToText(html: string): { title: string; text: string } {
 
 async function saveToSandbox(ctx: ToolContext, path: string, text: string): Promise<string> {
   const sbx = await sandboxFor(ctx);
-  const dir = path.replace(/\/[^/]*$/, "");
-  if (dir) await sbx.run(["mkdir", "-p", dir]);
-  await sbx.files.write(path, text);
+  await writeSandboxFile(sbx, path, text);
   return `Saved ${text.length} characters to ${path} in the sandbox. Preview:\n${text.slice(0, 400)}${text.length > 400 ? "…" : ""}`;
 }
 
@@ -413,9 +411,7 @@ export async function runTool(name: string, rawInput: unknown, ctx: ToolContext)
     case "sandbox_write_file": {
       const sbx = await sandboxFor(ctx);
       const path = input.path as string;
-      const dir = path.replace(/\/[^/]*$/, "");
-      if (dir) await sbx.run(["mkdir", "-p", dir]);
-      await sbx.files.write(path, input.content as string);
+      await writeSandboxFile(sbx, path, input.content as string);
       if (input.executable) await sbx.run(["chmod", "+x", path]);
       return `Wrote ${(input.content as string).length} characters to ${path}${input.executable ? " (executable)" : ""}.`;
     }

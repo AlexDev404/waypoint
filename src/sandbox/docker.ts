@@ -52,6 +52,27 @@ export function makeDockerClient(c: DockerConfig): Sandboxes {
   return new Sandboxes({ tokenProvider, baseUrl: base });
 }
 
+/**
+ * Write a file in the sandbox. The SDK's streaming upload isn't available in the browser
+ * build, so send the bytes base64-encoded through exec, in chunks under Linux's
+ * per-argument limit.
+ */
+export async function writeSandboxFile(sbx: Sandbox, path: string, content: string | Uint8Array): Promise<void> {
+  const bytes = typeof content === "string" ? new TextEncoder().encode(content) : content;
+  const dir = path.replace(/\/[^/]*$/, "");
+  const CHUNK = 48 * 1024;
+  for (let i = 0; i === 0 || i < bytes.length; i += CHUNK) {
+    let bin = "";
+    const part = bytes.subarray(i, i + CHUNK);
+    for (let j = 0; j < part.length; j += 0x8000) bin += String.fromCharCode(...part.subarray(j, j + 0x8000));
+    const r = await sbx.run(
+      ["sh", "-c", `${i === 0 && dir ? 'mkdir -p "$2" && ' : ""}printf %s "$HELMSMAN_B64" | base64 -d ${i === 0 ? ">" : ">>"} "$1"`, "sh", path, dir],
+      { env: { HELMSMAN_B64: btoa(bin) } },
+    );
+    if (r.exitCode !== 0) throw new Error(`Couldn't write ${path}: ${r.stderr.trim() || `exit code ${r.exitCode}`}`);
+  }
+}
+
 /** Plain-language message for SDK errors. */
 export function describeSandboxError(e: unknown): string {
   if (e instanceof AuthenticationError) return "Docker rejected the login. Check your Docker ID and access token in Settings.";
