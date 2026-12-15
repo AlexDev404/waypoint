@@ -35,7 +35,8 @@
     --color-primary: var(--primary);
     /* Waypoint pine (accent) and the icon's tile and paper colors */
     --color-brand: #3a8a63;
-    --color-brand-deep: #1f4f3b;
+    --color-brand-deep: #173d2e;
+    --color-brand-moss: #4e7a45;
     --color-brand-paper: #f1e6cf;
     --color-popover-foreground: var(--popover-foreground);
     --color-popover: var(--popover);

@@ -8,9 +8,14 @@ import { fileURLToPath } from "node:url";
 const outDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../public/icons");
 fs.mkdirSync(outDir, { recursive: true });
 
-// Waypoint's colors, from trail maps: a deep pine tile and a map-paper cream pin.
-const PINE = [31, 79, 59]; // #1F4F3B
-const bgAt = () => PINE;
+// Waypoint's colors, from trail maps: a terrain gradient from sunlit moss (top left)
+// to shaded pine (bottom right), with a map-paper cream pin.
+const MOSS = [78, 122, 69]; // #4E7A45
+const PINE = [23, 61, 46]; // #173D2E
+const bgAt = (x, y) => {
+  const t = Math.min(1, Math.max(0, (x + y + 2) / 4));
+  return MOSS.map((c, i) => c + (PINE[i] - c) * t);
+};
 const FG = [241, 230, 207]; // #F1E6CF
 
 // Coverage of the map pin at a point in unit space (-1..1, y down). Returns true if inked.
