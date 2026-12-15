@@ -1,0 +1,234 @@
+import { useEffect, useState } from "react";
+import { toast } from "sonner";
+import { CheckCircle2Icon, Loader2Icon, PlugZapIcon, SaveIcon } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
+import { Separator } from "@/components/ui/separator";
+import { describeError, listModels, type ModelInfo } from "@/lib/anthropic";
+import { DEFAULT_SETTINGS, loadSettings, normalizeBaseUrl, originRuleStatus, saveSettings, type Effort, type Settings } from "@/lib/settings";
+import prompts from "@/prompts/prompts.json";
+
+const EFFORTS: { value: Effort; label: string }[] = [
+  { value: "default", label: "Server default (don't send)" },
+  { value: "low", label: "Low" },
+  { value: "medium", label: "Medium" },
+  { value: "high", label: "High" },
+  { value: "xhigh", label: "Extra high" },
+  { value: "max", label: "Max" },
+];
+
+function Field({ label, hint, htmlFor, children }: { label: string; hint?: string; htmlFor?: string; children: React.ReactNode }) {
+  return (
+    <div className="grid gap-1.5">
+      <Label htmlFor={htmlFor}>{label}</Label>
+      {children}
+      {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
+    </div>
+  );
+}
+
+function ToggleRow({ label, hint, checked, onChange }: { label: string; hint?: string; checked: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <div className="flex items-start justify-between gap-4">
+      <div className="grid gap-0.5">
+        <span className="text-sm font-medium">{label}</span>
+        {hint && <span className="text-xs text-muted-foreground">{hint}</span>}
+      </div>
+      <Switch checked={checked} onCheckedChange={onChange} />
+    </div>
+  );
+}
+
+export function Options() {
+  const [form, setForm] = useState<Settings>(DEFAULT_SETTINGS);
+  const [loaded, setLoaded] = useState(false);
+  const [models, setModels] = useState<ModelInfo[]>([]);
+  const [testing, setTesting] = useState(false);
+  const [origin, setOrigin] = useState<string | null>(null);
+
+  useEffect(() => {
+    loadSettings().then((s) => {
+      setForm(s);
+      setLoaded(true);
+    });
+    originRuleStatus().then(setOrigin);
+  }, []);
+
+  const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setForm((f) => ({ ...f, [k]: v }));
+
+  async function save() {
+    try {
+      normalizeBaseUrl(form.baseUrl);
+    } catch (e) {
+      return toast.error(describeError(e));
+    }
+    const saved = await saveSettings(form);
+    setForm(saved);
+    setOrigin(await originRuleStatus());
+    toast.success("Settings saved");
+  }
+
+  async function test() {
+    if (!form.apiKey) return toast.error("Enter an API key first.");
+    let baseUrl: string;
+    try {
+      baseUrl = normalizeBaseUrl(form.baseUrl);
+    } catch (e) {
+      return toast.error(describeError(e));
+    }
+    setTesting(true);
+    try {
+      // The Origin rule must exist before calling a custom server that checks Origin.
+      await saveSettings({ ...form, baseUrl });
+      setOrigin(await originRuleStatus());
+      const list = await listModels({ apiKey: form.apiKey, baseUrl });
+      setModels(list);
+      toast.success(`Connected: ${list.length} models available`);
+    } catch (e) {
+      toast.error(describeError(e));
+    } finally {
+      setTesting(false);
+    }
+  }
+
+  if (!loaded) return null;
+  const modelChoices = models.length ? models : [{ id: form.model, name: form.model }];
+
+  return (
+    <div className="mx-auto max-w-2xl space-y-6 p-6">
+      <div className="flex items-center gap-3">
+        <img src="/icons/48.png" alt="" className="size-10" />
+        <div>
+          <h1 className="text-xl font-semibold">Helmsman settings</h1>
+          <p className="text-sm text-muted-foreground">Stored only in this browser. Prompts loaded from {(prompts as { source: string }).source}.</p>
+        </div>
+      </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Connection</CardTitle>
+          <CardDescription>An Anthropic API key, or any server that speaks the Anthropic Messages API.</CardDescription>
+        </CardHeader>
+        <CardContent className="grid gap-4">
+          <Field label="API key" htmlFor="key">
+            <Input id="key" type="password" autoComplete="off" placeholder="sk-ant-…" value={form.apiKey} onChange={(e) => set("apiKey", e.target.value.trim())} />
+          </Field>
+          <Field label="Base URL" htmlFor="base" hint="Leave blank for https://api.anthropic.com. A custom server receives your key and everything the agent sends, including page contents.">
+            <Input id="base" type="url" placeholder="https://api.anthropic.com" value={form.baseUrl} onChange={(e) => set("baseUrl", e.target.value)} />
+          </Field>
+          <div className="flex flex-wrap items-center gap-3">
+            <Button variant="outline" onClick={test} disabled={testing}>
+              {testing ? <Loader2Icon className="animate-spin" /> : <PlugZapIcon />} Test connection
+            </Button>
+            {models.length > 0 && (
+              <span className="flex items-center gap-1 text-sm text-muted-foreground">
+                <CheckCircle2Icon className="size-4 text-green-600" /> {models.length} models
+              </span>
+            )}
+          </div>
+          {form.baseUrl && (
+            <p className="text-xs text-muted-foreground">
+              Origin header for this server: {origin ? <code>{origin}</code> : "not set yet (saved with Settings)"}
+            </p>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Model</CardTitle>
+          <CardDescription>Model IDs are sent exactly as your server lists them. Run Test connection to fill this list.</CardDescription>
+        </CardHeader>
+        <CardContent className="grid gap-4">
+          <Field label="Default model">
+            <Select value={form.model} onValueChange={(v) => v && set("model", v as string)}>
+              <SelectTrigger className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {modelChoices.map((m) => (
+                  <SelectItem key={m.id} value={m.id}>
+                    {m.name !== m.id ? `${m.name} (${m.id})` : m.id}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </Field>
+          <div className="grid grid-cols-2 gap-4">
+            <Field label="Effort">
+              <Select value={form.effort} onValueChange={(v) => v && set("effort", v as Effort)}>
+                <SelectTrigger className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {EFFORTS.map((e) => (
+                    <SelectItem key={e.value} value={e.value}>
+                      {e.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+            <Field label="Max output tokens" htmlFor="maxtok">
+              <Input id="maxtok" type="number" min={1024} step={1024} value={form.maxTokens} onChange={(e) => set("maxTokens", Math.max(1024, Number(e.target.value) || 1024))} />
+            </Field>
+          </div>
+          <ToggleRow
+            label="Adaptive thinking"
+            hint="Sends thinking: adaptive (with summaries shown in the chat). Turn off for servers or models that reject it."
+            checked={form.thinking}
+            onChange={(v) => set("thinking", v)}
+          />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Behavior</CardTitle>
+          <CardDescription>What the agent may do without asking, and extra instructions.</CardDescription>
+        </CardHeader>
+        <CardContent className="grid gap-4">
+          <Field label="Default permission mode">
+            <Select value={form.permissionMode} onValueChange={(v) => v && set("permissionMode", v as Settings["permissionMode"])}>
+              <SelectTrigger className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="ask">Ask before acting on each site</SelectItem>
+                <SelectItem value="auto">Act without asking</SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
+          <Separator />
+          <ToggleRow
+            label="Explicit-permissions prompt"
+            hint="Adds the chrome_ext_explicit_permissions_prompt section from your prompts file."
+            checked={form.includeExplicitPermissionsPrompt}
+            onChange={(v) => set("includeExplicitPermissionsPrompt", v)}
+          />
+          <ToggleRow
+            label="Tool-usage prompt"
+            hint="Adds chrome_ext_tool_usage_prompt (always keep a TodoWrite list). It also mentions WebSearch/WebFetch, which Helmsman doesn't provide."
+            checked={form.includeToolUsagePrompt}
+            onChange={(v) => set("includeToolUsagePrompt", v)}
+          />
+          <Separator />
+          <Field label="Custom instructions" htmlFor="ci" hint="Appended to the system prompt.">
+            <Textarea id="ci" rows={4} value={form.customInstructions} onChange={(e) => set("customInstructions", e.target.value)} />
+          </Field>
+        </CardContent>
+      </Card>
+
+      <div className="flex justify-end">
+        <Button onClick={save}>
+          <SaveIcon /> Save
+        </Button>
+      </div>
+    </div>
+  );
+}

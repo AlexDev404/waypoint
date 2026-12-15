@@ -1,0 +1,341 @@
+// Runs and stores chats in the background service worker, so tasks keep going when
+// the side panel closes and conversations survive restarts. Panels connect over a
+// port named "panel" and only display state.
+import type Anthropic from "@anthropic-ai/sdk";
+import { describeError, makeClient } from "@/lib/anthropic";
+import { loadSettings, type PermissionMode } from "@/lib/settings";
+import { runAgent, type AgentEvents } from "@/agent/loop";
+import type { PermissionDecision, PlanRequest, ToolContext } from "@/agent/tools";
+import { setIndicator, TabSession } from "@/browser/page";
+import { detachTabs } from "@/browser/cdp";
+import {
+  appendStream, titleFrom, uid, upsertTool,
+  type BgToPanel, type ChatSummary, type ChatView, type Item, type PanelToBg,
+} from "@/shared/chat";
+
+interface ChatRecord extends ChatView {
+  history: Anthropic.MessageParam[];
+  allowedDomains: string[];
+  tabs: ReturnType<TabSession["toJSON"]> | null;
+}
+
+interface Running {
+  controller: AbortController;
+  session: TabSession;
+  allowed: Set<string>;
+  resolvePermission?: (d: PermissionDecision) => void;
+  resolvePlan?: (ok: boolean) => void;
+}
+
+const INDEX_KEY = "chats";
+const recordKey = (id: string) => `chat:${id}`;
+const MAX_CHATS = 50;
+const RECENT_MS = 30 * 60 * 1000;
+
+const cache = new Map<string, ChatRecord>();
+const running = new Map<string, Running>();
+const ports = new Map<chrome.runtime.Port, { chatId: string | null }>();
+
+// ---------- storage ----------
+
+async function index(): Promise<ChatSummary[]> {
+  return ((await chrome.storage.local.get(INDEX_KEY))[INDEX_KEY] as ChatSummary[] | undefined) ?? [];
+}
+
+async function getChat(id: string): Promise<ChatRecord | null> {
+  if (cache.has(id)) return cache.get(id)!;
+  const rec = (await chrome.storage.local.get(recordKey(id)))[recordKey(id)] as ChatRecord | undefined;
+  if (rec) cache.set(id, rec);
+  return rec ?? null;
+}
+
+const saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+async function saveNow(rec: ChatRecord): Promise<void> {
+  clearTimeout(saveTimers.get(rec.id));
+  saveTimers.delete(rec.id);
+  rec.updatedAt = Date.now();
+  let list = (await index()).filter((c) => c.id !== rec.id);
+  list.unshift({ id: rec.id, title: rec.title, updatedAt: rec.updatedAt, status: rec.status });
+  const dropped = list.slice(MAX_CHATS);
+  list = list.slice(0, MAX_CHATS);
+  await chrome.storage.local.set({ [recordKey(rec.id)]: rec, [INDEX_KEY]: list });
+  if (dropped.length) await chrome.storage.local.remove(dropped.map((c) => recordKey(c.id)));
+  broadcastChats(list);
+}
+
+/** Debounced save for streaming updates. */
+function saveSoon(rec: ChatRecord): void {
+  if (saveTimers.has(rec.id)) return;
+  saveTimers.set(rec.id, setTimeout(() => saveNow(rec), 1500));
+}
+
+function viewOf(rec: ChatRecord): ChatView {
+  const { history: _h, allowedDomains: _a, tabs: _t, ...view } = rec;
+  return view;
+}
+
+// ---------- broadcasting ----------
+
+function post(port: chrome.runtime.Port, msg: BgToPanel) {
+  try {
+    port.postMessage(msg);
+  } catch {
+    ports.delete(port);
+  }
+}
+
+function toViewers(chatId: string, msg: BgToPanel) {
+  for (const [port, st] of ports) if (st.chatId === chatId) post(port, msg);
+}
+
+function broadcastChats(list: ChatSummary[]) {
+  for (const port of ports.keys()) post(port, { type: "chats", chats: list });
+}
+
+// Streaming deltas are coalesced: changed items are flushed at most every 60 ms.
+const dirty = new Map<string, Map<string, Item>>();
+let flushTimer: ReturnType<typeof setTimeout> | null = null;
+function itemChanged(chatId: string, item: Item) {
+  if (!dirty.has(chatId)) dirty.set(chatId, new Map());
+  dirty.get(chatId)!.set(item.id, item);
+  flushTimer ??= setTimeout(() => {
+    flushTimer = null;
+    for (const [cid, items] of dirty) for (const it of items.values()) toViewers(cid, { type: "item", chatId: cid, item: it });
+    dirty.clear();
+  }, 60);
+}
+
+function meta(rec: ChatRecord, patch: Partial<Omit<ChatView, "items" | "id">>) {
+  Object.assign(rec, patch);
+  toViewers(rec.id, { type: "meta", chatId: rec.id, patch });
+}
+
+function addItem(rec: ChatRecord, item: Item) {
+  rec.items.push(item);
+  itemChanged(rec.id, item);
+}
+
+// ---------- keepalive while tasks run ----------
+
+let keepalive: ReturnType<typeof setInterval> | null = null;
+function updateKeepalive() {
+  if (running.size && !keepalive) keepalive = setInterval(() => chrome.runtime.getPlatformInfo(), 20_000);
+  if (!running.size && keepalive) {
+    clearInterval(keepalive);
+    keepalive = null;
+  }
+}
+
+// ---------- running a turn ----------
+
+async function startRun(rec: ChatRecord, text: string, tabId: number) {
+  const settings = await loadSettings();
+  const session = rec.tabs ? TabSession.restore(rec.tabs) : new TabSession(tabId);
+  if (!session.has(tabId)) await session.add(tabId);
+  await session.group();
+  rec.tabs = session.toJSON();
+
+  addItem(rec, { id: uid(), role: "user", text });
+  rec.history.push({ role: "user", content: text });
+  if (rec.title === "New chat") rec.title = titleFrom(text);
+
+  const run: Running = { controller: new AbortController(), session, allowed: new Set(rec.allowedDomains) };
+  running.set(rec.id, run);
+  updateKeepalive();
+  meta(rec, { status: "running", title: rec.title });
+  await saveNow(rec);
+
+  for (const t of await session.list()) await setIndicator(t.tabId, true);
+
+  const ctx: ToolContext = {
+    tabs: session,
+    get mode() {
+      return rec.mode;
+    },
+    allowedDomains: run.allowed,
+    signal: run.controller.signal,
+    setTodos: (todos) => {
+      meta(rec, { todos });
+      saveSoon(rec);
+    },
+    askPermission: (req) =>
+      new Promise((resolve) => {
+        run.resolvePermission = (d) => {
+          run.resolvePermission = undefined;
+          meta(rec, { permission: null });
+          resolve(d);
+        };
+        run.controller.signal.addEventListener("abort", () => run.resolvePermission?.("deny"), { once: true });
+        meta(rec, { permission: req });
+        saveSoon(rec);
+      }),
+    askPlanApproval: (plan: PlanRequest) =>
+      new Promise((resolve) => {
+        run.resolvePlan = (ok) => {
+          run.resolvePlan = undefined;
+          meta(rec, { plan: null });
+          resolve(ok);
+        };
+        run.controller.signal.addEventListener("abort", () => run.resolvePlan?.(false), { once: true });
+        meta(rec, { plan });
+        saveSoon(rec);
+      }),
+  };
+
+  const events: AgentEvents = {
+    onTurnStart: () => {},
+    onText: (d) => {
+      itemChanged(rec.id, appendStream(rec.items, "text", d));
+      saveSoon(rec);
+    },
+    onThinking: (d) => itemChanged(rec.id, appendStream(rec.items, "thinking", d)),
+    onToolStart: (call) => itemChanged(rec.id, upsertTool(rec.items, call)),
+    onToolEnd: (call) => {
+      itemChanged(rec.id, upsertTool(rec.items, call));
+      rec.tabs = session.toJSON();
+      saveSoon(rec);
+    },
+    onStop: (reason, detail) => {
+      const notes: Record<string, string> = {
+        refusal: `Claude declined this request.${detail ? ` ${detail}` : ""}`,
+        cancelled: "Stopped.",
+        max_tokens: detail ?? "The reply hit the output token limit (raise Max tokens in Settings).",
+      };
+      if (notes[reason]) addItem(rec, { id: uid(), role: "notice", tone: reason === "cancelled" ? "info" : "error", text: notes[reason] });
+    },
+  };
+
+  try {
+    await runAgent({ client: makeClient(settings), settings, model: settings.model, history: rec.history, ctx, events });
+  } catch (err) {
+    addItem(rec, { id: uid(), role: "notice", tone: "error", text: describeError(err) });
+  } finally {
+    running.delete(rec.id);
+    updateKeepalive();
+    rec.allowedDomains = [...run.allowed];
+    rec.tabs = session.toJSON();
+    meta(rec, { status: "idle", permission: null, plan: null });
+    await saveNow(rec);
+    const ids = session.ids();
+    for (const id of ids) await setIndicator(id, false);
+    await detachTabs(ids);
+  }
+}
+
+function newRecord(mode: PermissionMode): ChatRecord {
+  return {
+    id: uid(), title: "New chat", updatedAt: Date.now(), status: "idle", mode,
+    items: [], todos: [], permission: null, plan: null,
+    history: [], allowedDomains: [], tabs: null,
+  };
+}
+
+// ---------- panel messages ----------
+
+async function onPanelMessage(port: chrome.runtime.Port, msg: PanelToBg) {
+  const state = ports.get(port);
+  if (!state) return;
+  switch (msg.type) {
+    case "open": {
+      let id = msg.chatId;
+      if (!id) {
+        // Reopening the panel: resume the latest chat if it's running or recent.
+        const latest = (await index())[0];
+        if (latest && (latest.status === "running" || Date.now() - latest.updatedAt < RECENT_MS)) id = latest.id;
+      }
+      const rec = id ? await getChat(id) : null;
+      state.chatId = rec?.id ?? null;
+      post(port, { type: "chats", chats: await index() });
+      post(port, { type: "chat", chat: rec ? viewOf(rec) : null });
+      return;
+    }
+    case "new":
+      state.chatId = null;
+      post(port, { type: "chat", chat: null });
+      return;
+    case "send": {
+      let rec = msg.chatId ? await getChat(msg.chatId) : null;
+      if (!rec) {
+        rec = newRecord(msg.mode);
+        cache.set(rec.id, rec);
+      }
+      if (running.has(rec.id)) return;
+      rec.mode = msg.mode;
+      state.chatId = rec.id;
+      post(port, { type: "chat", chat: viewOf(rec) });
+      startRun(rec, msg.text, msg.tabId);
+      return;
+    }
+    case "stop":
+      running.get(msg.chatId)?.controller.abort();
+      return;
+    case "mode": {
+      if (!msg.chatId) return;
+      const rec = await getChat(msg.chatId);
+      if (rec) {
+        meta(rec, { mode: msg.mode });
+        saveSoon(rec);
+      }
+      return;
+    }
+    case "permission":
+      running.get(msg.chatId)?.resolvePermission?.(msg.decision);
+      return;
+    case "plan":
+      running.get(msg.chatId)?.resolvePlan?.(msg.approved);
+      return;
+    case "delete": {
+      running.get(msg.chatId)?.controller.abort();
+      cache.delete(msg.chatId);
+      const list = (await index()).filter((c) => c.id !== msg.chatId);
+      await chrome.storage.local.set({ [INDEX_KEY]: list });
+      await chrome.storage.local.remove(recordKey(msg.chatId));
+      for (const [p, st] of ports) {
+        if (st.chatId === msg.chatId) {
+          st.chatId = null;
+          post(p, { type: "chat", chat: null });
+        }
+      }
+      broadcastChats(list);
+      return;
+    }
+  }
+}
+
+// ---------- wiring ----------
+
+export function installHost(): void {
+  chrome.runtime.onConnect.addListener((port) => {
+    if (port.name !== "panel") return;
+    ports.set(port, { chatId: null });
+    port.onMessage.addListener((m) => onPanelMessage(port, m as PanelToBg));
+    port.onDisconnect.addListener(() => ports.delete(port));
+  });
+
+  // "Stop" on the page overlay stops whichever task is using that tab.
+  chrome.runtime.onMessage.addListener((msg, sender) => {
+    if (msg?.type !== "stop-from-page" || sender.tab?.id === undefined) return;
+    for (const run of running.values()) if (run.session.has(sender.tab.id)) run.controller.abort();
+  });
+
+  // Navigation wipes the overlay; put it back on tabs a task is using.
+  chrome.tabs.onUpdated.addListener((tabId, info) => {
+    if (info.status !== "complete") return;
+    for (const run of running.values()) if (run.session.has(tabId)) setIndicator(tabId, true);
+  });
+
+  // A worker restart (browser restart, update) kills in-flight tasks: mark them interrupted.
+  (async () => {
+    const list = await index();
+    for (const c of list.filter((x) => x.status === "running")) {
+      const rec = await getChat(c.id);
+      if (!rec || running.has(rec.id)) continue;
+      rec.status = "interrupted";
+      rec.permission = null;
+      rec.plan = null;
+      rec.items.push({ id: uid(), role: "notice", tone: "error", text: "This task was interrupted because the browser or extension restarted. Send a message to continue." });
+      await saveNow(rec);
+    }
+  })();
+}

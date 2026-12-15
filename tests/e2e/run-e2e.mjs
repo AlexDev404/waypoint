@@ -1,0 +1,186 @@
+// End-to-end test: the built extension (dist/) in a throwaway headless Chrome profile,
+// driven through its own UI against a local Anthropic-compatible mock server.
+// No real API calls, nothing touches your Chrome profile.  Run: npm run test:e2e
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { launchPipe, session, sleep } from "./cdp.mjs";
+import { startMock } from "./mock-server.mjs";
+
+const DIST = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../dist");
+const OUT = new URL("./out/", import.meta.url);
+fs.mkdirSync(OUT, { recursive: true });
+const PORT = 8791;
+const BASE = `http://127.0.0.1:${PORT}`;
+const results = [];
+const check = (name, ok, detail = "") => {
+  results.push({ name, ok, detail });
+  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  — ${detail}` : ""}`);
+};
+
+const { server, requests } = await startMock(PORT, fileURLToPath(new URL("requests.json", OUT)));
+const c = await launchPipe({ extensionDir: DIST });
+const ext = `chrome-extension://${c.extensionId}`;
+const errors = [];
+
+async function target(predicate, timeout = 10000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    const { targetInfos } = await c.send("Target.getTargets");
+    const t = targetInfos.find(predicate);
+    if (t) return t;
+    await sleep(200);
+  }
+  throw new Error("target not found");
+}
+async function attach(t) {
+  const s = await session(c, t.targetId);
+  await s.send("Runtime.enable");
+  c.on((m) => {
+    if (m.sessionId !== s.sessionId) return;
+    if (m.method === "Runtime.exceptionThrown") console.log("PAGE EXCEPTION", t.url, m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text, "\n" + (m.params.exceptionDetails.stackTrace?.callFrames ?? []).slice(0, 8).map((f) => `   at ${f.functionName || "?"} ${f.url.split("/").pop()}:${f.lineNumber + 1}:${f.columnNumber + 1}`).join("\n")), errors.push(`${t.url}: ${m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text}`);
+    if (m.method === "Runtime.consoleAPICalled" && m.params.type === "error") console.log("CONSOLE ERROR", t.url, m.params.args.map((a) => a.value ?? a.description).join(" ").slice(0, 1500)), errors.push(`${t.url}: console.error ${m.params.args.map((a) => a.value ?? a.description).join(" ")}`);
+  });
+  return s;
+}
+async function shot(s, name) {
+  const { data } = await s.send("Page.captureScreenshot", { format: "png" });
+  fs.writeFileSync(new URL(name, OUT), Buffer.from(data, "base64"));
+}
+const setValue = (selector, value) => `(() => {
+  const el = document.querySelector(${JSON.stringify(selector)});
+  const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(proto, "value").set.call(el, ${JSON.stringify(value)});
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+  return true; })()`;
+const clickText = (text) => `(() => {
+  const b = [...document.querySelectorAll("button")].find((x) => x.textContent.trim() === ${JSON.stringify(text)});
+  if (!b) return false; b.click(); return true; })()`;
+
+try {
+  // ---- 1. Settings page ----
+  const optT = await target((t) => t.url === `${ext}/options.html`);
+  check("first install opens Settings", true);
+  const opt = await attach(optT);
+  await sleep(800);
+  await opt.eval(setValue("#key", "sk-test-key-123"));
+  await opt.eval(setValue("#base", BASE));
+  await opt.eval(clickText("Test connection"));
+  await sleep(1500);
+  const optText = await opt.eval("document.body.innerText");
+  check("Test connection lists models from the server", optText.includes("2 models"), optText.match(/\d+ models/)?.[0] ?? "no model count shown");
+  await opt.eval(clickText("Save"));
+  await sleep(800);
+  const stored = await opt.eval("chrome.storage.local.get('settings').then(r => r.settings)");
+  check("settings saved", stored?.apiKey === "sk-test-key-123" && stored?.baseUrl === BASE, JSON.stringify({ baseUrl: stored?.baseUrl }));
+  const rules = await opt.eval("chrome.declarativeNetRequest.getDynamicRules()");
+  const originVal = rules[0]?.action?.requestHeaders?.[0]?.value;
+  check("Origin header rule installed for the custom server", originVal === BASE, String(originVal));
+  // Use the mock model (IDs exactly as the server lists them).
+  await opt.eval("chrome.storage.local.get('settings').then(r => chrome.storage.local.set({ settings: { ...r.settings, model: 'mock-model' } }))");
+  await shot(opt, "options.png");
+
+  // ---- 2. Test page + side panel (as a background tab in the same window) ----
+  await c.send("Target.createTarget", { url: `${BASE}/page.html`, newWindow: true });
+  await sleep(1200);
+  const winId = await opt.eval(`chrome.tabs.query({ url: "${BASE}/page.html" }).then(([t]) => t.windowId)`);
+  await opt.eval(`chrome.tabs.create({ windowId: ${winId}, url: "sidepanel.html", active: false }).then(() => true)`);
+  const spT = await target((t) => t.url === `${ext}/sidepanel.html`);
+  const sp = await attach(spT);
+  await sleep(1500);
+  const emptyText = await sp.eval("document.body.innerText");
+  check("side panel renders the chat (key is set)", emptyText.includes("What should I do in this tab?"), emptyText.slice(0, 80).replace(/\n/g, " | "));
+  check("model picker shows the server's model", emptyText.includes("Mock Model"));
+  await shot(sp, "sidepanel-empty.png");
+
+  // ---- 3. Run the agent; close the panel mid-task and reopen it ----
+  await sp.eval(setValue("textarea", "Put test@example.com in the email field and submit the order."));
+  await sleep(200);
+  await sp.eval(`document.querySelector('button[title="Send"]').click(), true`);
+  const pageT0 = await target((t) => t.url === `${BASE}/page.html` && t.type === "page");
+  const page0 = await session(c, pageT0.targetId);
+  let sawCard = false;
+  for (let i = 0; i < 60 && !sawCard; i++) {
+    await sleep(300);
+    sawCard = (await sp.eval("document.body.innerText")).includes("Allow this action?");
+  }
+  check("permission card shown", sawCard);
+  check("overlay on the page while working", await page0.eval("!!document.getElementById('__helmsman_overlay')"));
+  await shot(page0, "page-working.png");
+  await shot(sp, "sidepanel-permission.png");
+
+  // Close the panel while the task waits for approval...
+  await c.send("Target.closeTarget", { targetId: spT.targetId });
+  await sleep(1500);
+  // ...and open a fresh panel: it should reconnect to the same chat and pending approval.
+  await opt.eval(`chrome.tabs.create({ windowId: ${winId}, url: "sidepanel.html", active: false }).then(() => true)`);
+  const sp2T = await target((t) => t.url === `${ext}/sidepanel.html`);
+  const sp2 = await attach(sp2T);
+  await sleep(1500);
+  const reopened = await sp2.eval("document.body.innerText");
+  check("reopened panel shows the running chat", reopened.includes("Put test@example.com") && reopened.includes("Allow this action?"), reopened.slice(0, 120).replace(/\n/g, " | "));
+
+  let approvals = 0, done = false;
+  for (let i = 0; i < 100 && !done; i++) {
+    await sleep(300);
+    if (await sp2.eval(clickText("Allow on this site"))) approvals++;
+    const txt = await sp2.eval("document.body.innerText");
+    done = txt.includes("Done.") || txt.includes("API error") || txt.includes("Request rejected");
+  }
+  const finalText = await sp2.eval("document.body.innerText");
+  check("agent run finished after reopening", done, finalText.split("\n").slice(-5).join(" | "));
+  check("approved from the reopened panel", approvals >= 1, `${approvals} approval(s)`);
+  check("action log shown", /Used Helmsman \(\d+ actions\)/.test(finalText), finalText.match(/Used Helmsman \(\d+ actions?\)/)?.[0] ?? "missing");
+  // Expand the log for the screenshot.
+  await sp2.eval(`[...document.querySelectorAll("button")].find((b) => b.textContent.startsWith("Used Helmsman"))?.click(), true`);
+  await sleep(400);
+  await shot(sp2, "sidepanel-done.png");
+  await sleep(800);
+  check("overlay removed when done", !(await page0.eval("!!document.getElementById('__helmsman_overlay')")));
+  const saved = await opt.eval("chrome.storage.local.get('chats').then(r => r.chats)");
+  check("chat saved to storage", saved?.length === 1 && saved[0].status === "idle", JSON.stringify(saved?.map((c) => ({ title: c.title, status: c.status }))));
+
+  // ---- 4. Did the page actually change? ----
+  const pageT = await target((t) => t.url === `${BASE}/page.html` && t.type === "page");
+  const page = await session(c, pageT.targetId);
+  const status = await page.eval("document.getElementById('status').textContent");
+  const email = await page.eval("document.getElementById('email').value");
+  check("form_input filled the email", email === "test@example.com", email);
+  check("left_click on the ref clicked Submit", status === "Order placed for test@example.com", status);
+  await shot(page, "page-after.png");
+
+  // ---- 5. What the extension sent ----
+  const msgReqs = requests.filter((r) => r.url.startsWith("/v1/messages"));
+  const first = msgReqs[0]?.body;
+  check("requests reached the mock", msgReqs.length >= 5, `${msgReqs.length} /v1/messages requests`);
+  check("Origin header rewritten to the server's origin", msgReqs.every((r) => r.origin === BASE), [...new Set(msgReqs.map((r) => r.origin))].join(", "));
+  check("API key sent as x-api-key", msgReqs.every((r) => r.apiKey === "sk-test-key-123"), JSON.stringify(Object.keys(msgReqs[0]?.headers ?? {})));
+  check("model ID sent exactly as listed", first?.model === "mock-model", first?.model);
+  check("streaming request", first?.stream === true);
+  const sys = (first?.system ?? []).map((b) => b.text).join("\n");
+  check("system prompt from your prompts file", sys.startsWith("You are a web automation assistant"), `${sys.length} chars`);
+  check("placeholders filled", !/\{\{(currentDateTime|modelName)\}\}/.test(sys) && sys.includes("Claude mock-model"));
+  check("multiple-tabs prompt included", sys.includes("<browser_tabs_usage>"));
+  check("system prompt cached", (first?.system ?? []).some((b) => b.cache_control?.type === "ephemeral"));
+  const toolNames = (first?.tools ?? []).map((t) => t.name);
+  check("all tools declared", ["computer", "navigate", "read_page", "find", "get_page_text", "form_input", "tabs_context", "tabs_create", "javascript_tool", "update_plan", "TodoWrite"].every((n) => toolNames.includes(n)), toolNames.join(","));
+  check("update_plan description from your prompts file", first?.tools?.find((t) => t.name === "update_plan")?.description.startsWith("Update the plan and present it"));
+  const firstUser = first?.messages?.[0];
+  check("tab context reminder on the first message", JSON.stringify(firstUser).includes("<system-reminder>") && JSON.stringify(firstUser).includes("initialTabId"));
+  const shotResult = msgReqs[1]?.body.messages.flatMap((m) => (Array.isArray(m.content) ? m.content : [])).find((b) => b.type === "tool_result");
+  const img = shotResult?.content?.find?.((b) => b.type === "image");
+  check("screenshot returned as an image block", img?.source?.media_type === "image/jpeg" && img.source.data.length > 1000, img ? `${Math.round(img.source.data.length / 1024)} KB base64` : "none");
+  const parallel = msgReqs[3]?.body.messages.at(-1);
+  check("parallel tool results in one user message", parallel?.content?.filter((b) => b.type === "tool_result").length === 2);
+  check("thinking parameter sent", first?.thinking?.type === "adaptive");
+  check("no page or extension errors", errors.length === 0, errors.slice(0, 3).join(" ; "));
+} catch (e) {
+  check("harness", false, e.stack);
+} finally {
+  await c.close();
+  server.close();
+  fs.writeFileSync(new URL("results.json", OUT), JSON.stringify({ results, errors }, null, 2));
+  const failed = results.filter((r) => !r.ok).length;
+  console.log(`\n${results.length - failed}/${results.length} checks passed`);
+  process.exit(failed ? 1 : 0);
+}

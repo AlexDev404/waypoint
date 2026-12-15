@@ -1,0 +1,8 @@
+node_modules/
+dist/
+*.zip
+*.crx
+*.pem
+# Generated from your private prompts file by `npm run prompts`; keep out of git.
+src/prompts/prompts.json
+tests/e2e/out/

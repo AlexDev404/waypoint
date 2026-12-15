@@ -1,0 +1,233 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowUpIcon, HistoryIcon, SettingsIcon, SquareIcon, SquarePenIcon, Trash2Icon } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { listModels, type ModelInfo } from "@/lib/anthropic";
+import type { PermissionMode } from "@/lib/settings";
+import { useSettings } from "@/lib/use-settings";
+import { modelDisplayName } from "@/agent/system";
+import prompts from "@/prompts/prompts.json";
+import { AssistantMessage, EmptyState, Notice, PermissionCard, PlanCard, SetupNeeded, TodoCard, UserMessage, type ChipSet } from "./parts";
+import { useChat } from "./use-chat";
+
+const CHIPS = (prompts as { chips: Record<string, ChipSet> }).chips;
+
+function chipsFor(url: string | undefined): ChipSet | null {
+  if (!url) return null;
+  try {
+    const host = new URL(url).hostname.replace(/^www\./, "");
+    const key = Object.keys(CHIPS).find((d) => host === d || host.endsWith(`.${d}`));
+    return key ? CHIPS[key] : null;
+  } catch {
+    return null;
+  }
+}
+
+async function activeTab(): Promise<chrome.tabs.Tab | undefined> {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  return tab;
+}
+
+function ago(ts: number): string {
+  const m = Math.round((Date.now() - ts) / 60000);
+  if (m < 1) return "just now";
+  if (m < 60) return `${m}m ago`;
+  const h = Math.round(m / 60);
+  return h < 24 ? `${h}h ago` : `${Math.round(h / 24)}d ago`;
+}
+
+export function App() {
+  const [settings, saveSettings] = useSettings();
+  const { chat, chats, post } = useChat();
+  const [input, setInput] = useState("");
+  const [models, setModels] = useState<ModelInfo[]>([]);
+  const [draftMode, setDraftMode] = useState<PermissionMode>("ask");
+  const [chips, setChips] = useState<ChipSet | null>(null);
+  const bottom = useRef<HTMLDivElement>(null);
+
+  const running = chat?.status === "running";
+  const mode = chat?.mode ?? draftMode;
+
+  useEffect(() => {
+    if (settings) setDraftMode(settings.permissionMode);
+  }, [settings?.permissionMode]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!settings?.apiKey) return;
+    listModels(settings).then(setModels).catch(() => setModels([]));
+  }, [settings?.apiKey, settings?.baseUrl]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Suggestion chips follow the active tab.
+  useEffect(() => {
+    const refresh = () => {
+      activeTab().then((t) => setChips(chipsFor(t?.url)));
+    };
+    const onUpdated = (_id: number, info: { url?: string }) => {
+      if (info.url) refresh();
+    };
+    refresh();
+    chrome.tabs.onActivated.addListener(refresh);
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    return () => {
+      chrome.tabs.onActivated.removeListener(refresh);
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+    };
+  }, []);
+
+  useEffect(() => {
+    bottom.current?.scrollIntoView({ block: "end" });
+  }, [chat?.items, chat?.permission, chat?.plan, chat?.todos]);
+
+  const modelOptions = useMemo(() => {
+    const list = models.length ? models : settings ? [{ id: settings.model, name: settings.model }] : [];
+    return list.map((m) => ({ value: m.id, label: m.name !== m.id ? m.name : modelDisplayName(m.id) }));
+  }, [models, settings]);
+
+  async function send(text: string) {
+    if (!text.trim() || running) return;
+    const tab = await activeTab();
+    if (tab?.id === undefined) return;
+    setInput("");
+    post({ type: "send", chatId: chat?.id ?? null, text, tabId: tab.id, mode });
+  }
+
+  function setMode(m: PermissionMode) {
+    setDraftMode(m);
+    if (chat) post({ type: "mode", chatId: chat.id, mode: m });
+  }
+
+  if (!settings) return null;
+  if (!settings.apiKey) return <SetupNeeded />;
+
+  const items = chat?.items ?? [];
+
+  return (
+    <div className="flex h-screen flex-col bg-background text-foreground">
+      <header className="flex items-center gap-1 border-b px-2 py-1.5">
+        <img src="/icons/32.png" alt="" className="mx-1 size-5" />
+        <Select items={modelOptions} value={settings.model} onValueChange={(v) => v && saveSettings({ model: v as string })} disabled={running}>
+          <SelectTrigger size="sm" className="min-w-0 flex-1 border-none shadow-none">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {modelOptions.map((m) => (
+              <SelectItem key={m.value} value={m.value}>{m.label}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <DropdownMenu>
+          <DropdownMenuTrigger render={<Button size="icon-sm" variant="ghost" title="Chat history" />}>
+            <HistoryIcon />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-72">
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>Chats</DropdownMenuLabel>
+              {chats.length === 0 && <div className="px-2 py-1.5 text-xs text-muted-foreground">No saved chats yet</div>}
+              {chats.map((c) => (
+                <DropdownMenuItem key={c.id} onClick={() => post({ type: "open", chatId: c.id })} className="flex items-center gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm">{c.title}</div>
+                    <div className="text-xs text-muted-foreground">
+                      {c.status === "running" ? "Running" : c.status === "interrupted" ? "Interrupted" : ago(c.updatedAt)}
+                    </div>
+                  </div>
+                  <Button
+                    size="icon-xs"
+                    variant="ghost"
+                    title="Delete chat"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      post({ type: "delete", chatId: c.id });
+                    }}
+                  >
+                    <Trash2Icon />
+                  </Button>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuGroup>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={() => post({ type: "new" })}>
+              <SquarePenIcon /> New chat
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <Button size="icon-sm" variant="ghost" title="New chat" onClick={() => post({ type: "new" })}>
+          <SquarePenIcon />
+        </Button>
+      </header>
+
+      <ScrollArea className="min-h-0 flex-1">
+        {items.length === 0 ? (
+          <EmptyState chips={chips} onPick={send} />
+        ) : (
+          <div className="space-y-4 p-3">
+            {items.map((it, i) =>
+              it.role === "user" ? <UserMessage key={it.id} text={it.text} /> :
+              it.role === "assistant" ? (
+                <AssistantMessage key={it.id} parts={it.parts} running={running && i === items.length - 1} waiting={!!(chat?.permission || chat?.plan)} />
+              ) : (
+                <Notice key={it.id} tone={it.tone} text={it.text} />
+              ),
+            )}
+            {running && items[items.length - 1]?.role !== "assistant" && <AssistantMessage parts={[]} running waiting={false} />}
+          </div>
+        )}
+        <div ref={bottom} />
+      </ScrollArea>
+
+      <footer className="space-y-2 border-t p-3">
+        {chat?.permission && <PermissionCard req={chat.permission} onDecide={(decision) => post({ type: "permission", chatId: chat.id, decision })} />}
+        {chat?.plan && <PlanCard plan={chat.plan} onDecide={(approved) => post({ type: "plan", chatId: chat.id, approved })} />}
+        {chat && chat.todos.length > 0 && <TodoCard todos={chat.todos} />}
+        <div className="rounded-xl border bg-card focus-within:ring-2 focus-within:ring-ring/40">
+          <Textarea
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                send(input);
+              }
+            }}
+            placeholder={running ? "Working… it keeps going if you close this panel" : "Ask Helmsman to do something in this tab"}
+            rows={2}
+            className="max-h-40 min-h-0 resize-none border-none bg-transparent shadow-none focus-visible:ring-0"
+          />
+          <div className="flex items-center gap-1 px-2 pb-2">
+            <Select
+              items={[{ value: "ask", label: "Ask before acting" }, { value: "auto", label: "Act without asking" }]}
+              value={mode}
+              onValueChange={(v) => v && setMode(v as PermissionMode)}
+            >
+              <SelectTrigger size="sm" className="border-none text-xs shadow-none">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="ask">Ask before acting</SelectItem>
+                <SelectItem value="auto">Act without asking</SelectItem>
+              </SelectContent>
+            </Select>
+            <Button size="icon-sm" variant="ghost" title="Settings" onClick={() => chrome.runtime.openOptionsPage()}>
+              <SettingsIcon />
+            </Button>
+            <div className="flex-1" />
+            {running ? (
+              <Button size="icon-sm" variant="secondary" title="Stop" onClick={() => chat && post({ type: "stop", chatId: chat.id })}>
+                <SquareIcon className="fill-current" />
+              </Button>
+            ) : (
+              <Button size="icon-sm" title="Send" disabled={!input.trim()} onClick={() => send(input)}>
+                <ArrowUpIcon />
+              </Button>
+            )}
+          </div>
+        </div>
+      </footer>
+    </div>
+  );
+}
