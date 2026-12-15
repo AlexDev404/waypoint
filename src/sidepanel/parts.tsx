@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
-  CheckIcon, ChevronDownIcon, ChevronRightIcon, CircleDashedIcon, CircleIcon, CircleXIcon, ListTodoIcon,
+  CheckIcon, ChevronDownIcon, DownloadIcon, ExternalLinkIcon, FileIcon, FileSpreadsheetIcon, ChevronRightIcon, CircleDashedIcon, CircleIcon, CircleXIcon, ListTodoIcon,
   Loader2Icon, MapIcon, PauseCircleIcon, ShieldAlertIcon, ShipWheelIcon, TriangleAlertIcon,
 } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -17,7 +17,7 @@ import type { PermissionDecision, PermissionRequest, PlanRequest, TodoItem } fro
 // ---------- chat items ----------
 
 export type { Item, Part } from "@/shared/chat";
-import type { Part } from "@/shared/chat";
+import { fileKey, type Part, type SharedFile } from "@/shared/chat";
 
 export function UserMessage({ text }: { text: string }) {
   return (
@@ -76,6 +76,7 @@ function toolLabels(c: ToolCallView): { done: React.ReactNode; active: string } 
     case "web_fetch": return { done: <>Fetched {strong(host(i.url))}</>, active: `Fetching ${host(i.url)}` };
     case "web_search": return { done: <>Searched {strong(`"${String(i.query ?? "")}"`)}</>, active: "Searching the web" };
     case "tabs_close": return { done: "Closed a tab", active: "Closing a tab" };
+    case "share_file": return { done: <>Shared {strong(String(i.file_name ?? "a file"))}</>, active: "Preparing a file" };
     case "upload_file": return { done: <>Attached {strong(String(i.file_name ?? "a file"))}</>, active: "Attaching a file" };
     case "handle_dialog": return { done: i.action === "accept" ? "Accepted a dialog" : "Dismissed a dialog", active: "Handling a dialog" };
     case "read_console_messages": return { done: "Read the console", active: "Reading the console" };
@@ -97,8 +98,10 @@ export function AssistantMessage({ parts, running, waiting }: { parts: Part[]; r
   // Everything up to the last action goes in the log; text after it is the reply.
   let lastTool = -1;
   parts.forEach((p, i) => p.kind === "tool" && (lastTool = i));
-  const log = parts.slice(0, lastTool + 1);
-  const rest = parts.slice(lastTool + 1);
+  // Shared files are shown as cards, never hidden inside the log.
+  const files = parts.flatMap((p) => (p.kind === "file" ? [p.file] : []));
+  const log = parts.slice(0, lastTool + 1).filter((p) => p.kind !== "file");
+  const rest = parts.slice(lastTool + 1).filter((p) => p.kind !== "file");
   const actions = log.filter((p) => p.kind === "tool").length;
 
   let activity: string | null = null;
@@ -113,6 +116,9 @@ export function AssistantMessage({ parts, running, waiting }: { parts: Part[]; r
   return (
     <div className="space-y-3 text-sm">
       {actions > 0 && <ActionLog parts={log} count={actions} />}
+      {files.map((f) => (
+        <FileCard key={f.id} file={f} />
+      ))}
       {rest.map((p, i) =>
         p.kind === "text" ? (
           <Reply key={i} text={p.text} />
@@ -122,6 +128,109 @@ export function AssistantMessage({ parts, running, waiting }: { parts: Part[]; r
       )}
       {activity && <Activity label={activity} />}
     </div>
+  );
+}
+
+// ---------- shared files ----------
+
+function parseCsv(text: string, maxRows: number): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [], cell = "", quoted = false;
+  for (let i = 0; i < text.length && rows.length < maxRows; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === '"' && text[i + 1] === '"') (cell += '"'), i++;
+      else if (c === '"') quoted = false;
+      else cell += c;
+    } else if (c === '"') quoted = true;
+    else if (c === ",") row.push(cell), (cell = "");
+    else if (c === "\n" || c === "\r") {
+      if (c === "\r" && text[i + 1] === "\n") i++;
+      row.push(cell), rows.push(row), (row = []), (cell = "");
+    } else cell += c;
+  }
+  if ((cell || row.length) && rows.length < maxRows) row.push(cell), rows.push(row);
+  return rows;
+}
+
+const formatSize = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
+
+function FileCard({ file }: { file: SharedFile }) {
+  const [data, setData] = useState<{ blob: Blob; text: string | null } | null>(null);
+  const [missing, setMissing] = useState(false);
+  const isCsv = /csv|tab-separated/.test(file.mime) || /\.(csv|tsv)$/i.test(file.name);
+  const isText = isCsv || /^text\/|json|xml|javascript|markdown/.test(file.mime);
+  const isImage = file.mime.startsWith("image/");
+
+  useEffect(() => {
+    chrome.storage.local.get(fileKey(file.id)).then((r) => {
+      const stored = r[fileKey(file.id)] as { base64: string } | undefined;
+      if (!stored) return setMissing(true);
+      const bin = atob(stored.base64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      setData({ blob: new Blob([bytes], { type: file.mime }), text: isText ? new TextDecoder().decode(bytes) : null });
+    });
+  }, [file.id, file.mime, isText]);
+
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!data) return;
+    const u = URL.createObjectURL(data.blob);
+    setUrl(u);
+    return () => URL.revokeObjectURL(u);
+  }, [data]);
+
+  const rows = data?.text && isCsv ? parseCsv(data.text, 9) : null;
+  const Icon = isCsv || /sheet|excel/.test(file.mime) ? FileSpreadsheetIcon : FileIcon;
+
+  return (
+    <Card size="sm" className="overflow-hidden">
+      <CardHeader className="flex flex-row items-center gap-3">
+        <Icon className="size-5 shrink-0 text-primary" />
+        <div className="min-w-0 flex-1">
+          <CardTitle className="truncate text-sm">{file.name}</CardTitle>
+          <CardDescription className="truncate text-xs">{file.description ?? formatSize(file.size)}{file.description ? ` · ${formatSize(file.size)}` : ""}</CardDescription>
+        </div>
+      </CardHeader>
+      {(rows || isImage || (data?.text && !isCsv)) && (
+        <CardContent>
+          {rows ? (
+            <div className="max-h-56 overflow-auto rounded-md border">
+              <table className="w-full text-xs">
+                <tbody>
+                  {rows.map((r, i) => (
+                    <tr key={i} className={cn("border-b last:border-0", i === 0 && "bg-muted font-medium")}>
+                      {r.map((c, j) => (
+                        <td key={j} className="max-w-40 truncate px-2 py-1">{c}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : isImage && url ? (
+            <img src={url} alt={file.name} className="max-h-56 rounded-md border" />
+          ) : data?.text ? (
+            <pre className="max-h-40 overflow-auto rounded-md border bg-muted/40 p-2 text-xs">{data.text.slice(0, 2000)}</pre>
+          ) : null}
+        </CardContent>
+      )}
+      <CardFooter className="gap-2">
+        {missing ? (
+          <span className="text-xs text-muted-foreground">This file is no longer stored.</span>
+        ) : (
+          <>
+            <Button size="sm" render={<a href={url ?? undefined} download={file.name} />} disabled={!url}>
+              <DownloadIcon /> Download
+            </Button>
+            <Button size="sm" variant="outline" disabled={!url} onClick={() => url && chrome.tabs.create({ url })}>
+              <ExternalLinkIcon /> Open
+            </Button>
+          </>
+        )}
+      </CardFooter>
+    </Card>
   );
 }
 
@@ -148,7 +257,7 @@ function ActionLog({ parts, count }: { parts: Part[]; count: number }) {
           {parts.map((p, i) =>
             p.kind === "tool" ? <ActionRow key={p.call.id} call={p.call} /> :
             p.kind === "text" ? (p.text.trim() ? <NoteRow key={i} text={p.text} /> : null) :
-            <ThoughtRow key={i} text={p.text} />,
+            p.kind === "thinking" ? <ThoughtRow key={i} text={p.text} /> : null,
           )}
         </div>
       </CollapsibleContent>

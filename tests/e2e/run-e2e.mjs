@@ -222,7 +222,7 @@ try {
   const sbText = await sp2.eval("document.body.innerText");
   check("sandbox task finished", sbDone && sbText.includes("Sandbox done."), sbText.split("\n").slice(-4).join(" | "));
   check("asked before starting a (billed) sandbox", sawSandboxPrompt, `${sbApprovals} approval(s)`);
-  check("one sandbox created from the sbx/shell:3 kit", docker.created?.length === 1 && docker.created[0].request.kits?.[0]?.kitReference?.ref?.ref === "sbx/shell:3" && !docker.created[0].request.imageRef, JSON.stringify(docker.created?.[0]?.request ?? null));
+  check("kit by reference rejected (token without repo scope) → bundled shell kit used", docker.rejectedKitRefs >= 1 && docker.created?.length === 1 && docker.created[0].request.kits?.[0]?.artifact?.ref?.ref === "shell", JSON.stringify(docker.created?.[0]?.request?.kits?.[0]?.artifact?.ref ?? null));
   check("script written to the sandbox", docker.files.has(`${docker.created?.[0]?.uid}:/work/fill.js`));
   check("sandbox_exec returned output", /exit code: 0[\s\S]*\b14[0-9]\b/.test(sbText) || /exit code: 0/.test(sbText), sbText.match(/exit code: \d+[^|]{0,60}/)?.[0] ?? "");
   const epCalls = docker.calls.filter((c) => c.path.startsWith("/docker/ep/"));
@@ -263,8 +263,10 @@ try {
   check("handle_dialog dismissed it", tbText.includes('Dismissed the confirm dialog "Delete everything?"'));
   check("upload_file attached the file", /uploaded notes\.txt 5/.test(tbText), tbText.match(/uploaded [^|]{0,30}/)?.[0] ?? "");
   check("read_console_messages saw the page's console", /\[warning\] helmsman-check|\[warn\] helmsman-check/.test(tbText), tbText.match(/\[[a-z]+\] helmsman-check/)?.[0] ?? "");
-  await sp2.eval(`[...document.querySelectorAll("button")].find((b) => b.textContent.startsWith("Used Helmsman"))?.click(), true`);
-  await sleep(300);
+  await sleep(800);
+  const card = await sp2.eval(`(() => { const a = document.querySelector('a[download="spam_review.csv"]'); return { href: a?.href ?? null, text: document.body.innerText } })()`);
+  check("share_file shows a file card with a working download", !!card.href?.startsWith("blob:") && card.text.includes("spam_review.csv"), card.href ?? "no download link");
+  check("CSV preview table parses quoted cells", card.text.includes("Shop, Inc"));
   await shot(sp2, "sidepanel-toolbox.png");
 
   check("no page or extension errors", errors.length === 0, errors.slice(0, 3).join(" ; "));

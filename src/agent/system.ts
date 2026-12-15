@@ -31,7 +31,8 @@ Your tools cover most of what a person can do in a browser, so work out how to d
 - Pages: read_page / find / get_page_text to understand them; computer for real mouse, keyboard, scrolling and screenshots; form_input for fields; upload_file to attach files; handle_dialog for alert/confirm/prompt dialogs.
 - Scripts: javascript_tool runs any JavaScript in the page (not blocked by the page's CSP) and returns its result; use it for data extraction, bulk edits, and controls that are awkward to click. read_console_messages shows the page's console output and errors for debugging.
 - Web: web_fetch reads any URL as text without opening a tab${o.webSearch ? "; web_search searches the web" : ""}. Use them for research and documentation instead of browsing when you don't need to interact with the page.
-- Tabs: tabs_context, tabs_create, navigate and tabs_close; work across several tabs at once when it helps.${o.sandbox ? `
+- Tabs: tabs_context, tabs_create, navigate and tabs_close; work across several tabs at once when it helps.
+- Files: share_file puts a file in the chat that the user can preview, download or open (CSV spreadsheets, HTML reports, Markdown, JSON, images${o.sandbox ? "; build .xlsx, .pdf or charts in the sandbox and share them by sandbox_path" : ""}). When the user asks for a spreadsheet, export, document or artifact, make the file and share it; don't paste the data into the reply instead.${o.sandbox ? `
 - Code: you have a Docker cloud sandbox (an isolated Linux machine). See docker_sandbox below.` : ""}
 If something genuinely isn't possible with these tools, say exactly what is missing and offer the closest alternative.
 </helmsman_capabilities>`;

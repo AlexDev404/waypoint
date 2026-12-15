@@ -11,7 +11,7 @@ import type { PermissionDecision, PlanRequest, ToolContext } from "@/agent/tools
 import { setIndicator, TabSession } from "@/browser/page";
 import { detachTabs } from "@/browser/cdp";
 import {
-  appendStream, titleFrom, uid, upsertTool,
+  appendStream, fileKey, lastAssistant, titleFrom, uid, upsertTool,
   type BgToPanel, type ChatSummary, type ChatView, type Item, type PanelToBg,
 } from "@/shared/chat";
 
@@ -168,6 +168,14 @@ async function startRun(rec: ChatRecord, text: string, tabId: number) {
     allowedDomains: run.allowed,
     signal: run.controller.signal,
     sandbox,
+    shareFile: async ({ name, mime, base64, description }) => {
+      const id = uid();
+      await chrome.storage.local.set({ [fileKey(id)]: { name, mime, base64 } });
+      const { item } = lastAssistant(rec.items);
+      item.parts.push({ kind: "file", file: { id, name, mime, size: Math.round((base64.length * 3) / 4), description } });
+      itemChanged(rec.id, item);
+      saveSoon(rec);
+    },
     setTodos: (todos) => {
       meta(rec, { todos });
       saveSoon(rec);
@@ -322,6 +330,8 @@ async function onPanelMessage(port: chrome.runtime.Port, msg: PanelToBg) {
         const s = await loadSettings();
         if (s.dockerId && s.dockerPat) deleteSandbox(makeDockerClient(s), doomed.sandboxName).catch(() => {});
       }
+      const fileIds = (doomed?.items ?? []).flatMap((it) => (it.role === "assistant" ? it.parts.flatMap((p) => (p.kind === "file" ? [fileKey(p.file.id)] : [])) : []));
+      if (fileIds.length) await chrome.storage.local.remove(fileIds);
       cache.delete(msg.chatId);
       const list = (await index()).filter((c) => c.id !== msg.chatId);
       await chrome.storage.local.set({ [INDEX_KEY]: list });

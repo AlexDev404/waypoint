@@ -45,6 +45,12 @@ function handleDocker(req, res, body, base) {
     const path = url.pathname.slice("/docker/api".length);
     if (path === "/v1/sandboxes" && req.method === "GET") return json(200, { sandboxes: [...docker.sandboxes.values()], nextPageToken: "" });
     if (path === "/v1/sandboxes" && req.method === "POST") {
+      const reqBody = JSON.parse(body || "{}");
+      // Like Docker: a kit by reference needs a token with repository read scope.
+      if (reqBody.kits?.some((k) => k.kitReference)) {
+        docker.rejectedKitRefs = (docker.rejectedKitRefs ?? 0) + 1;
+        return json(400, { code: "invalidArgument", message: "personal access token lacks a repository scope (repo:read or higher)" });
+      }
       const uid = `sbx${Math.random().toString(16).slice(2, 10)}`;
       const r = sandboxResource(base, uid);
       docker.sandboxes.set(uid, r);
@@ -185,6 +191,7 @@ export function startMock(port, logFile) {
             [{ type: "tool_use", id: "tb_4", name: "upload_file", input: { ref: uploadRef, file_name: "notes.txt", content: "hello" } }],
             [{ type: "tool_use", id: "tb_5", name: "javascript_tool", input: { code: "console.warn('helmsman-check'); return document.getElementById('status').textContent;" } }],
             [{ type: "tool_use", id: "tb_6", name: "read_console_messages", input: { pattern: "helmsman-check" } }],
+            [{ type: "tool_use", id: "tb_7", name: "share_file", input: { file_name: "spam_review.csv", content: "#,Sender,Verdict\n1,Docker,Not spam\n2,\"Shop, Inc\",Spam\n", description: "Inbox spam review" } }],
           ];
           if (step < steps.length) return sse(res, message(steps[step], "tool_use"));
           return sse(res, message([{ type: "text", text: `**Toolbox done.** ${results.map((r) => textOf(r).replace(/\s+/g, " ").slice(0, 160)).join(" || ")}` }], "end_turn"));

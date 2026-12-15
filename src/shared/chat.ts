@@ -4,7 +4,22 @@ import type { PermissionMode } from "@/lib/settings";
 import type { ToolCallView } from "@/agent/loop";
 import type { PermissionDecision, PermissionRequest, PlanRequest, TodoItem } from "@/agent/tools";
 
-export type Part = { kind: "text"; text: string } | { kind: "thinking"; text: string } | { kind: "tool"; call: ToolCallView };
+/** A file the agent shared; its bytes live in storage under fileKey(id). */
+export interface SharedFile {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  description?: string;
+}
+
+export const fileKey = (id: string) => `file:${id}`;
+
+export type Part =
+  | { kind: "text"; text: string }
+  | { kind: "thinking"; text: string }
+  | { kind: "tool"; call: ToolCallView }
+  | { kind: "file"; file: SharedFile };
 
 export type Item =
   | { id: string; role: "user"; text: string }

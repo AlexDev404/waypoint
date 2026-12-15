@@ -39,6 +39,8 @@ export interface ToolContext {
   askPlanApproval(plan: PlanRequest): Promise<boolean>;
   setTodos(todos: TodoItem[]): void;
   signal: AbortSignal;
+  /** Hand the user a file in the chat (download/open card). */
+  shareFile(file: { name: string; mime: string; base64: string; description?: string }): Promise<void>;
   /** Docker sandbox for running code; absent when sandboxes are off or not configured. */
   sandbox?: SandboxSession;
 }
@@ -129,6 +131,13 @@ const schemas = {
     url: z.string().describe("http(s) URL to fetch."),
     max_chars: z.number().int().min(500).optional().describe("Truncate at this many characters (default 40000)."),
   }),
+  share_file: z.object({
+    file_name: z.string().describe("File name with extension, e.g. spam_review.csv, report.html, data.json, chart.png."),
+    content: z.string().optional().describe("Text content of the file (CSV, HTML, Markdown, JSON, code...)."),
+    sandbox_path: z.string().optional().describe("Instead of content: a file in the Docker sandbox (binary files such as .xlsx, .pdf, .png work)."),
+    mime_type: z.string().optional().describe("MIME type; guessed from the name if omitted."),
+    description: z.string().optional().describe("One line about what the file contains."),
+  }),
   tabs_close: z.object({
     tabId: z.number().int().describe("Tab to close (from tabs_context)."),
   }),
@@ -195,6 +204,8 @@ const descriptions: Record<ToolName, string> = {
   sandbox_read_file: "Read a text file from the Docker sandbox.",
   sandbox_expose_port: "Publish a port of a server running in the Docker sandbox and get a public URL for it, which you can open in a browser tab with navigate.",
   web_fetch: "Fetch a URL directly (without a tab) and return its readable text: HTML is reduced to text, JSON and plain text are returned as-is. Good for docs, APIs and reading pages you don't need to interact with. No cookies are sent.",
+  share_file:
+    "Give the user a file in the chat, shown as a card they can preview, download or open: spreadsheets (CSV), reports (HTML or Markdown), JSON, code, images, or anything you made in the Docker sandbox (e.g. .xlsx or .pdf via sandbox_path). Use it whenever the user asks for a file, spreadsheet, export, download or artifact, instead of pasting long data into the reply.",
   tabs_close: "Close a tab in this chat's tab group.",
   upload_file: "Attach a file to a file-upload field on the page, from text content or a file in the Docker sandbox.",
   handle_dialog: "Accept or dismiss a JavaScript alert/confirm/prompt dialog that is blocking the page. Tools report when one is open.",
@@ -454,6 +465,21 @@ export async function runTool(name: string, rawInput: unknown, ctx: ToolContext)
         return `URL: ${res.url}\nStatus: ${res.status}\nTitle: ${title}\n\n${truncate(text, max)}`;
       }
       return `URL: ${res.url}\nStatus: ${res.status}\nContent-Type: ${type}\n\n${truncate(raw, max)}`;
+    }
+
+    case "share_file": {
+      const fileName = input.file_name as string;
+      let base64: string;
+      if (input.sandbox_path) {
+        const sbx = await sandboxFor(ctx);
+        base64 = bytesToBase64(await sbx.files.read(input.sandbox_path as string, { maxBytes: 50_000_000 }));
+      } else if (typeof input.content === "string") {
+        base64 = bytesToBase64(new TextEncoder().encode(input.content as string));
+      } else throw new Error("share_file needs content or sandbox_path.");
+      const ext = fileName.split(".").pop()?.toLowerCase() ?? "";
+      const mime = (input.mime_type as string | undefined) ?? MIME[ext] ?? (ext === "xlsx" ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" : "application/octet-stream");
+      await ctx.shareFile({ name: fileName, mime, base64, description: input.description as string | undefined });
+      return `Shared ${fileName} with the user (${Math.round((base64.length * 3) / 4 / 1024)} KB). It appears in the chat with preview, download and open buttons; don't repeat its contents in your reply.`;
     }
 
     case "tabs_close": {

@@ -81,23 +81,38 @@ export function describeSandboxError(e: unknown): string {
   if (e instanceof NotFoundError) return "The sandbox no longer exists.";
   if (e instanceof RateLimitError) return "Docker is rate limiting requests. Try again in a moment.";
   if (e instanceof ResourceWaitError) return `The sandbox didn't become ready (${e.kind}${e.state ? `: ${e.state}` : ""}${e.failure ? `: ${JSON.stringify(e.failure)}` : ""}).`;
-  if (e instanceof RequestError) return `Docker Sandboxes error ${e.httpStatus ?? ""}: ${e.message}`;
+  if (e instanceof RequestError && /repository scope|repo:read/i.test(e.message))
+    return "Your Docker access token can't read repositories, which fetching a sandbox kit needs. Create a token with Read-only (or higher) access and Cloud Sandboxes access, and paste it in Settings.";
+  if (e instanceof RequestError) {
+    const list = (e as unknown as { violations?: Array<{ field?: string; description?: string }> }).violations ?? [];
+    const v = list.map((x) => [x.field, x.description].filter(Boolean).join(": ")).filter(Boolean);
+    return `Docker Sandboxes error ${e.httpStatus ?? ""}: ${e.message}${v.length ? ` (${v.join("; ")})` : ""}`;
+  }
   if (e instanceof Error) return e.message;
   return String(e);
 }
 
 export async function createSandbox(client: Sandboxes, opts: { kitRef: string; imageRef: string; size: SandboxSize; label: string }): Promise<Sandbox> {
   // A kit (e.g. "sbx/shell:3") supplies its own image; otherwise use the plain image.
-  const source = opts.kitRef.trim()
-    ? { kits: [client.kits.reference(opts.kitRef.trim(), { kind: "sandbox" })] }
-    : { imageRef: opts.imageRef };
-  const sbx = await client.create({
-    ...source,
+  const kit = opts.kitRef.trim();
+  const common = {
     resources: opts.size,
     displayNamePrefix: "helmsman",
     labels: { app: "helmsman", scope: opts.label },
-  });
-  return sbx.waitUntilRunning({ timeoutMs: 180_000 });
+  };
+  if (!kit) return (await client.create({ ...common, imageRef: opts.imageRef })).waitUntilRunning({ timeoutMs: 180_000 });
+  try {
+    const sbx = await client.create({ ...common, kits: [client.kits.reference(kit, { kind: "sandbox" })] });
+    return await sbx.waitUntilRunning({ timeoutMs: 180_000 });
+  } catch (e) {
+    // Fetching a kit by reference needs repository read access on the token. The shell
+    // kit is also bundled in the SDK, which needs none, so use that copy instead.
+    const bundled = kit.replace(/^sbx\//, "").split(":")[0];
+    if (e instanceof RequestError && e.httpStatus === 400 && client.kits.list().some((k) => k.name === bundled)) {
+      return client.kits.launchAndWait(bundled, common, { timeoutMs: 180_000 });
+    }
+    throw e;
+  }
 }
 
 /** The sandbox if it still exists and is (or is becoming) usable, else null. */
