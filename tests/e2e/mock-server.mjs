@@ -6,7 +6,37 @@ import fs from "node:fs";
 // ---------- Docker Sandboxes mock (shapes from the Docker Sandboxes OpenAPI v1 spec) ----------
 const b64url = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
 const jwt = (sub, ttl = 3600) => `${b64url({ alg: "none", typ: "JWT" })}.${b64url({ sub, exp: Math.floor(Date.now() / 1000) + ttl })}.sig`;
-export const docker = { sandboxes: new Map(), files: new Map(), calls: [] };
+export const docker = { sandboxes: new Map(), files: new Map(), calls: [], globalFiles: new Map() };
+
+// A tiny but valid .xlsx (zip of the minimal OOXML parts), for preview tests.
+import { deflateRawSync, crc32 } from "node:zlib";
+export function makeXlsx(rows) {
+  const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  const strings = [];
+  const idx = (s) => (strings.includes(s) ? strings.indexOf(s) : strings.push(s) - 1);
+  const sheetRows = rows.map((r, i) => `<row r="${i + 1}">${r.map((v, j) => `<c r="${String.fromCharCode(65 + j)}${i + 1}" t="s"><v>${idx(v)}</v></c>`).join("")}</row>`).join("");
+  const files = {
+    "[Content_Types].xml": `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/></Types>`,
+    "_rels/.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+    "xl/workbook.xml": `<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Review" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+    "xl/_rels/workbook.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/></Relationships>`,
+    "xl/worksheets/sheet1.xml": `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${sheetRows}</sheetData></worksheet>`,
+  };
+  files["xl/sharedStrings.xml"] = `<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${strings.map((s) => `<si><t>${esc(s)}</t></si>`).join("")}</sst>`;
+  const locals = [], centrals = [];
+  let offset = 0;
+  for (const [name, text] of Object.entries(files)) {
+    const raw = Buffer.from(text), data = deflateRawSync(raw), nameBuf = Buffer.from(name), crc = crc32(raw);
+    const lh = Buffer.alloc(30); lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4); lh.writeUInt16LE(8, 8); lh.writeUInt32LE(crc, 14); lh.writeUInt32LE(data.length, 18); lh.writeUInt32LE(raw.length, 22); lh.writeUInt16LE(nameBuf.length, 26);
+    const ch = Buffer.alloc(46); ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(20, 4); ch.writeUInt16LE(20, 6); ch.writeUInt16LE(8, 10); ch.writeUInt32LE(crc, 16); ch.writeUInt32LE(data.length, 20); ch.writeUInt32LE(raw.length, 24); ch.writeUInt16LE(nameBuf.length, 28); ch.writeUInt32LE(offset, 42);
+    locals.push(lh, nameBuf, data); centrals.push(ch, nameBuf);
+    offset += 30 + nameBuf.length + data.length;
+  }
+  const cd = Buffer.concat(centrals), end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(Object.keys(files).length, 8); end.writeUInt16LE(Object.keys(files).length, 10); end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, cd, end]);
+}
+docker.globalFiles.set("/work/test.xlsx", makeXlsx([["Sender", "Subject", "Verdict"], ["Kraken", "Quick Pick", "Spam"]]));
 
 function sandboxResource(base, uid, status = "running") {
   return {
@@ -114,7 +144,7 @@ function handleDocker(req, res, body, base) {
         return json(200, { info: { path: fp, size: String(Buffer.byteLength(body)), mode: 420 } });
       }
       if (req.method === "GET") {
-        const f = docker.files.get(fsKey(fp));
+        const f = docker.files.get(fsKey(fp)) ?? docker.globalFiles.get(fp);
         if (!f) return json(404, { code: "not_found", message: "no such file" });
         res.writeHead(200, { "content-type": "application/octet-stream" });
         return res.end(f);
@@ -191,6 +221,7 @@ export function startMock(port, logFile) {
             [{ type: "tool_use", id: "tb_4", name: "upload_file", input: { ref: uploadRef, file_name: "notes.txt", content: "hello" } }],
             [{ type: "tool_use", id: "tb_5", name: "javascript_tool", input: { code: "console.warn('helmsman-check'); return document.getElementById('status').textContent;" } }],
             [{ type: "tool_use", id: "tb_6", name: "read_console_messages", input: { pattern: "helmsman-check" } }],
+            [{ type: "tool_use", id: "tb_8", name: "share_file", input: { file_name: "test.xlsx", sandbox_path: "/work/test.xlsx", description: "Excel test" } }],
             [{ type: "tool_use", id: "tb_7", name: "share_file", input: { file_name: "spam_review.csv", content: "#,Sender,Verdict\n1,Docker,Not spam\n2,\"Shop, Inc\",Spam\n", description: "Inbox spam review" } }],
           ];
           if (step < steps.length) return sse(res, message(steps[step], "tool_use"));

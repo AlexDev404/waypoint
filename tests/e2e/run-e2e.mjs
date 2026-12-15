@@ -25,7 +25,11 @@ const check = (name, ok, detail = "") => {
 };
 
 const { server, requests } = await startMock(PORT, fileURLToPath(new URL("requests.json", OUT)));
-const c = await launchPipe({ extensionDir: DIST });
+// Keep test downloads out of the user's Downloads folder.
+const DOWNLOADS = fileURLToPath(new URL("downloads/", OUT));
+fs.rmSync(DOWNLOADS, { recursive: true, force: true });
+fs.mkdirSync(DOWNLOADS, { recursive: true });
+const c = await launchPipe({ extensionDir: DIST, downloadDir: DOWNLOADS });
 const ext = `chrome-extension://${c.extensionId}`;
 const errors = [];
 
@@ -264,9 +268,17 @@ try {
   check("upload_file attached the file", /uploaded notes\.txt 5/.test(tbText), tbText.match(/uploaded [^|]{0,30}/)?.[0] ?? "");
   check("read_console_messages saw the page's console", /\[warning\] helmsman-check|\[warn\] helmsman-check/.test(tbText), tbText.match(/\[[a-z]+\] helmsman-check/)?.[0] ?? "");
   await sleep(800);
-  const card = await sp2.eval(`(() => { const a = document.querySelector('a[download="spam_review.csv"]'); return { href: a?.href ?? null, text: document.body.innerText } })()`);
-  check("share_file shows a file card with a working download", !!card.href?.startsWith("blob:") && card.text.includes("spam_review.csv"), card.href ?? "no download link");
-  check("CSV preview table parses quoted cells", card.text.includes("Shop, Inc"));
+  const cardText = (name) => sp2.eval(`document.querySelector('[data-file="${name}"]')?.innerText ?? ""`);
+  const csvCard = await cardText("spam_review.csv");
+  check("share_file shows a CSV card with a preview", csvCard.includes("spam_review.csv") && csvCard.includes("Shop, Inc"), csvCard.replace(/\s+/g, " ").slice(0, 120));
+  const xlsxCard = await cardText("test.xlsx");
+  check("xlsx card previews the sheet as a table (not raw bytes)", xlsxCard.includes("Quick Pick") && xlsxCard.includes("Review") && !xlsxCard.includes("PK"), xlsxCard.replace(/\s+/g, " ").slice(0, 120));
+  // Headless Chrome cancels extension downloads, so record what Helmsman asks Chrome to save.
+  await sp2.eval(`(window.__dl = [], chrome.downloads.download = async (o) => (window.__dl.push(o), 1), true)`);
+  await sp2.eval(`[...document.querySelector('[data-file="test.xlsx"]').querySelectorAll("button")].find((b) => b.textContent.includes("Download")).click(), true`);
+  await sleep(300);
+  const dl = await sp2.eval(`JSON.stringify(window.__dl)`);
+  check("Download saves under the file's real name", /"filename":"test\.xlsx"/.test(dl) && /blob:/.test(dl), dl.slice(0, 160));
   await shot(sp2, "sidepanel-toolbox.png");
 
   check("no page or extension errors", errors.length === 0, errors.slice(0, 3).join(" ; "));

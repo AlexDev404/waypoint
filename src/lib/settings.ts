@@ -51,7 +51,7 @@ export const DEFAULT_SETTINGS: Settings = {
   dockerPat: "",
   sandboxKit: "sbx/shell:3",
   sandboxImage: "ubuntu:24.04",
-  sandboxSize: "small",
+  sandboxSize: "micro",
   sandboxScope: "chat",
   sandboxDeleteAfterTask: false,
   sandboxApiBase: "",

@@ -85,8 +85,12 @@ export async function session(client, targetId) {
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Launch over --remote-debugging-pipe (required for Extensions.loadUnpacked). */
-export async function launchPipe({ extensionDir } = {}) {
+export async function launchPipe({ extensionDir, downloadDir } = {}) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "helmsman-e2e-"));
+  if (downloadDir) {
+    fs.mkdirSync(path.join(profile, "Default"), { recursive: true });
+    fs.writeFileSync(path.join(profile, "Default", "Preferences"), JSON.stringify({ download: { default_directory: downloadDir, prompt_for_download: false } }));
+  }
   const args = [
     "--headless=new", `--user-data-dir=${profile}`, "--remote-debugging-pipe", "--enable-unsafe-extension-debugging",
     "--no-first-run", "--no-default-browser-check", "--disable-search-engine-choice-screen", "--window-size=1280,900", "about:blank",

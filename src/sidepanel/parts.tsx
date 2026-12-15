@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
+import { xlsxPreview } from "@/lib/xlsx-preview";
 import type { ToolCallView } from "@/agent/loop";
 import type { PermissionDecision, PermissionRequest, PlanRequest, TodoItem } from "@/agent/tools";
 
@@ -155,47 +156,83 @@ function parseCsv(text: string, maxRows: number): string[][] {
 
 const formatSize = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
 
+const TEXT_EXT = /\.(csv|tsv|txt|md|markdown|json|jsonl|xml|html?|css|js|mjs|ts|tsx|py|sh|ya?ml|log|ini|toml|sql)$/i;
+const VIEWABLE = /^(text\/|image\/|application\/(pdf|json)$)/;
+
 function FileCard({ file }: { file: SharedFile }) {
-  const [data, setData] = useState<{ blob: Blob; text: string | null } | null>(null);
+  const [blob, setBlob] = useState<Blob | null>(null);
+  const [preview, setPreview] = useState<{ rows?: string[][]; caption?: string; text?: string } | null>(null);
   const [missing, setMissing] = useState(false);
-  const isCsv = /csv|tab-separated/.test(file.mime) || /\.(csv|tsv)$/i.test(file.name);
-  const isText = isCsv || /^text\/|json|xml|javascript|markdown/.test(file.mime);
+  const isCsv = /^text\/(csv|tab-separated-values)$/.test(file.mime) || /\.(csv|tsv)$/i.test(file.name);
+  const isXlsx = /spreadsheetml\.sheet/.test(file.mime) || /\.xlsx$/i.test(file.name);
+  const isText = isCsv || TEXT_EXT.test(file.name) || /^text\/|^application\/(json|xml|javascript)$/.test(file.mime);
   const isImage = file.mime.startsWith("image/");
 
   useEffect(() => {
-    chrome.storage.local.get(fileKey(file.id)).then((r) => {
+    let alive = true;
+    chrome.storage.local.get(fileKey(file.id)).then(async (r) => {
       const stored = r[fileKey(file.id)] as { base64: string } | undefined;
-      if (!stored) return setMissing(true);
+      if (!stored) return alive && setMissing(true);
       const bin = atob(stored.base64);
       const bytes = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      setData({ blob: new Blob([bytes], { type: file.mime }), text: isText ? new TextDecoder().decode(bytes) : null });
+      if (!alive) return;
+      setBlob(new Blob([bytes], { type: file.mime }));
+      try {
+        if (isXlsx) {
+          const x = await xlsxPreview(bytes);
+          alive && setPreview({ rows: x.rows, caption: x.sheet });
+        } else if (isText) {
+          const text = new TextDecoder().decode(bytes);
+          alive && setPreview(isCsv ? { rows: parseCsv(text, 9) } : { text: text.slice(0, 2000) });
+        }
+      } catch {
+        /* no preview for this file */
+      }
     });
-  }, [file.id, file.mime, isText]);
+    return () => {
+      alive = false;
+    };
+  }, [file.id, file.mime, isCsv, isXlsx, isText]);
 
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
-    if (!data) return;
-    const u = URL.createObjectURL(data.blob);
+    if (!blob) return;
+    const u = URL.createObjectURL(blob);
     setUrl(u);
     return () => URL.revokeObjectURL(u);
-  }, [data]);
+  }, [blob]);
 
-  const rows = data?.text && isCsv ? parseCsv(data.text, 9) : null;
-  const Icon = isCsv || /sheet|excel/.test(file.mime) ? FileSpreadsheetIcon : FileIcon;
+  // Chrome ignores <a download> names in the side panel; the downloads API keeps the name.
+  const download = () => url && chrome.downloads.download({ url, filename: file.name.replace(/[\\/:*?"<>|]/g, "_") });
+  const open = async () => {
+    if (!url) return;
+    if (VIEWABLE.test(file.mime)) return chrome.tabs.create({ url });
+    // Not viewable in the browser (e.g. .xlsx): download it, then open it with its app.
+    const id = await chrome.downloads.download({ url, filename: file.name.replace(/[\\/:*?"<>|]/g, "_") });
+    const done = (delta: chrome.downloads.DownloadDelta) => {
+      if (delta.id !== id || delta.state?.current !== "complete") return;
+      chrome.downloads.onChanged.removeListener(done);
+      chrome.downloads.open(id);
+    };
+    chrome.downloads.onChanged.addListener(done);
+  };
+
+  const Icon = isCsv || isXlsx ? FileSpreadsheetIcon : FileIcon;
+  const rows = preview?.rows;
 
   return (
-    <Card size="sm" className="overflow-hidden">
+    <Card size="sm" className="overflow-hidden" data-file={file.name}>
       <CardHeader className="flex flex-row items-center gap-3">
         <Icon className="size-5 shrink-0 text-primary" />
         <div className="min-w-0 flex-1">
           <CardTitle className="truncate text-sm">{file.name}</CardTitle>
-          <CardDescription className="truncate text-xs">{file.description ?? formatSize(file.size)}{file.description ? ` · ${formatSize(file.size)}` : ""}</CardDescription>
+          <CardDescription className="truncate text-xs">{[file.description, formatSize(file.size)].filter(Boolean).join(" · ")}</CardDescription>
         </div>
       </CardHeader>
-      {(rows || isImage || (data?.text && !isCsv)) && (
+      {(rows?.length || (isImage && url) || preview?.text) && (
         <CardContent>
-          {rows ? (
+          {rows?.length ? (
             <div className="max-h-56 overflow-auto rounded-md border">
               <table className="w-full text-xs">
                 <tbody>
@@ -208,12 +245,13 @@ function FileCard({ file }: { file: SharedFile }) {
                   ))}
                 </tbody>
               </table>
+              {preview?.caption && <div className="border-t px-2 py-1 text-[11px] text-muted-foreground">{preview.caption}</div>}
             </div>
           ) : isImage && url ? (
             <img src={url} alt={file.name} className="max-h-56 rounded-md border" />
-          ) : data?.text ? (
-            <pre className="max-h-40 overflow-auto rounded-md border bg-muted/40 p-2 text-xs">{data.text.slice(0, 2000)}</pre>
-          ) : null}
+          ) : (
+            <pre className="max-h-40 overflow-auto rounded-md border bg-muted/40 p-2 text-xs whitespace-pre-wrap">{preview?.text}</pre>
+          )}
         </CardContent>
       )}
       <CardFooter className="gap-2">
@@ -221,10 +259,10 @@ function FileCard({ file }: { file: SharedFile }) {
           <span className="text-xs text-muted-foreground">This file is no longer stored.</span>
         ) : (
           <>
-            <Button size="sm" render={<a href={url ?? undefined} download={file.name} />} disabled={!url}>
+            <Button size="sm" onClick={download} disabled={!url}>
               <DownloadIcon /> Download
             </Button>
-            <Button size="sm" variant="outline" disabled={!url} onClick={() => url && chrome.tabs.create({ url })}>
+            <Button size="sm" variant="outline" onClick={open} disabled={!url}>
               <ExternalLinkIcon /> Open
             </Button>
           </>
