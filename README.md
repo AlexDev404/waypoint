@@ -34,6 +34,9 @@ icon (a map-paper pin on a moss-to-pine tile) into `public/icons/`.
 - **Files:** when you ask for a spreadsheet, export or document, the agent shares a file in the
   chat with a preview (CSV and `.xlsx` as tables, text, images), **Download** (keeps the file
   name) and **Open**. Files are stored with the chat and deleted with it.
+- **Uploads:** attach any files with the paperclip, drag and drop, or paste (needs Docker
+  sandboxes). They're uploaded to `/home/workspace/user_uploads/` in the chat's sandbox before
+  the agent starts (same names get ` (1)`, ` (2)`…), and the agent's message lists their paths.
 - **Tasks keep running** when you close the panel; chats are saved (last 50).
 
 ### Prompts file

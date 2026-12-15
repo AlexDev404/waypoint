@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUpIcon, HistoryIcon, RotateCcwIcon, SettingsIcon, SquareIcon, SquarePenIcon, Trash2Icon } from "lucide-react";
+import { ArrowUpIcon, HistoryIcon, PaperclipIcon, RotateCcwIcon, SettingsIcon, SquareIcon, SquarePenIcon, Trash2Icon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ModelPicker } from "./model-picker";
@@ -9,11 +9,12 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { listModels, type ModelInfo } from "@/lib/anthropic";
-import type { PermissionMode } from "@/lib/settings";
+import { sandboxConfigured, type PermissionMode } from "@/lib/settings";
+import { uploadKey, uid, type StagedUpload } from "@/shared/chat";
 import { useSettings } from "@/lib/use-settings";
 import { modelDisplayName } from "@/agent/system";
 import prompts from "@/prompts/prompts.json";
-import { AssistantMessage, EmptyState, Notice, PermissionCard, PlanCard, SetupNeeded, TodoCard, UserMessage, type ChipSet } from "./parts";
+import { AssistantMessage, EmptyState, FileChip, Notice, PermissionCard, PlanCard, SetupNeeded, TodoCard, UserMessage, type ChipSet } from "./parts";
 import { useChat } from "./use-chat";
 
 const CHIPS = (prompts as { chips: Record<string, ChipSet> }).chips;
@@ -46,6 +47,9 @@ export function App() {
   const [settings, saveSettings] = useSettings();
   const { chat, chats, post } = useChat();
   const [input, setInput] = useState("");
+  const [attachments, setAttachments] = useState<StagedUpload[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [draftMode, setDraftMode] = useState<PermissionMode>("ask");
   const [chips, setChips] = useState<ChipSet | null>(null);
@@ -96,12 +100,36 @@ export function App() {
     post({ type: "regenerate", chatId: chat.id, tabId: tab.id, mode });
   }
 
+  // Attached files are staged in storage right away (the worker uploads them on send).
+  async function attach(list: FileList | File[]) {
+    const staged: StagedUpload[] = [];
+    for (const file of Array.from(list)) {
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ""));
+        r.onerror = () => reject(r.error);
+        r.readAsDataURL(file);
+      });
+      const up: StagedUpload = { id: uid(), name: file.name || "pasted-file", size: file.size, mime: file.type || "application/octet-stream" };
+      await chrome.storage.local.set({ [uploadKey(up.id)]: { base64 } });
+      staged.push(up);
+    }
+    setAttachments((a) => [...a, ...staged]);
+  }
+
+  function unattach(id: string) {
+    chrome.storage.local.remove(uploadKey(id));
+    setAttachments((a) => a.filter((u) => u.id !== id));
+  }
+
   async function send(text: string) {
-    if (!text.trim() || running) return;
+    if ((!text.trim() && attachments.length === 0) || running) return;
     const tab = await activeTab();
     if (tab?.id === undefined) return;
     setInput("");
-    post({ type: "send", chatId: chat?.id ?? null, text, tabId: tab.id, mode });
+    const uploads = attachments;
+    setAttachments([]);
+    post({ type: "send", chatId: chat?.id ?? null, text, tabId: tab.id, mode, ...(uploads.length ? { uploads } : {}) });
   }
 
   function setMode(m: PermissionMode) {
@@ -113,6 +141,7 @@ export function App() {
   if (!settings.apiKey) return <SetupNeeded />;
 
   const items = chat?.items ?? [];
+  const canUpload = sandboxConfigured(settings);
 
   return (
     <div className="flex h-screen flex-col bg-background text-foreground">
@@ -168,7 +197,7 @@ export function App() {
         ) : (
           <div className="space-y-4 p-3">
             {items.map((it, i) =>
-              it.role === "user" ? <UserMessage key={it.id} text={it.text} /> :
+              it.role === "user" ? <UserMessage key={it.id} text={it.text} files={it.files} /> :
               it.role === "assistant" ? (
                 <AssistantMessage key={it.id} parts={it.parts} running={running && i === items.length - 1} waiting={!!(chat?.permission || chat?.plan)} />
               ) : (
@@ -192,10 +221,36 @@ export function App() {
         {chat?.permission && <PermissionCard req={chat.permission} onDecide={(decision) => post({ type: "permission", chatId: chat.id, decision })} />}
         {chat?.plan && <PlanCard plan={chat.plan} onDecide={(approved) => post({ type: "plan", chatId: chat.id, approved })} />}
         {chat && chat.todos.length > 0 && <TodoCard todos={chat.todos} />}
-        <div className="rounded-xl border bg-card focus-within:ring-2 focus-within:ring-ring/40">
+        <div
+          className={`rounded-xl border bg-card focus-within:ring-2 focus-within:ring-ring/40 ${dragging ? "ring-2 ring-brand" : ""}`}
+          onDragOver={(e) => {
+            if (!canUpload || !e.dataTransfer.types.includes("Files")) return;
+            e.preventDefault();
+            setDragging(true);
+          }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={(e) => {
+            setDragging(false);
+            if (!canUpload || !e.dataTransfer.files.length) return;
+            e.preventDefault();
+            attach(e.dataTransfer.files);
+          }}
+        >
+          {attachments.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 px-2.5 pt-2.5">
+              {attachments.map((u) => (
+                <FileChip key={u.id} name={u.name} size={u.size} onRemove={() => unattach(u.id)} />
+              ))}
+            </div>
+          )}
           <Textarea
             value={input}
             onChange={(e) => setInput(e.target.value)}
+            onPaste={(e) => {
+              if (!canUpload || !e.clipboardData.files.length) return;
+              e.preventDefault();
+              attach(e.clipboardData.files);
+            }}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
@@ -220,6 +275,25 @@ export function App() {
                 <SelectItem value="auto">Act without asking</SelectItem>
               </SelectContent>
             </Select>
+            <input
+              ref={fileInput}
+              type="file"
+              multiple
+              hidden
+              onChange={(e) => {
+                if (e.target.files?.length) attach(e.target.files);
+                e.target.value = "";
+              }}
+            />
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              title={canUpload ? "Attach files (uploaded to the sandbox)" : "Turn on Docker sandboxes in Settings to upload files"}
+              disabled={!canUpload}
+              onClick={() => fileInput.current?.click()}
+            >
+              <PaperclipIcon />
+            </Button>
             <Button size="icon-sm" variant="ghost" title="Settings" onClick={() => chrome.runtime.openOptionsPage()}>
               <SettingsIcon />
             </Button>
@@ -229,7 +303,7 @@ export function App() {
                 <SquareIcon className="fill-current" />
               </Button>
             ) : (
-              <Button size="icon-sm" title="Send" disabled={!input.trim()} onClick={() => send(input)}>
+              <Button size="icon-sm" title="Send" disabled={!input.trim() && attachments.length === 0} onClick={() => send(input)}>
                 <ArrowUpIcon />
               </Button>
             )}

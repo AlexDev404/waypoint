@@ -5,13 +5,14 @@ import type Anthropic from "@anthropic-ai/sdk";
 import { describeError, makeClient } from "@/lib/anthropic";
 import { loadSettings, sandboxConfigured, type PermissionMode, type Settings } from "@/lib/settings";
 import { SandboxSession, sandboxOptions, sharedSession } from "@/sandbox/session";
-import { deleteSandbox, describeSandboxError, makeDockerClient } from "@/sandbox/docker";
+import { deleteSandbox, describeSandboxError, makeDockerClient, uploadSandboxFile } from "@/sandbox/docker";
 import { runAgent, type AgentEvents } from "@/agent/loop";
 import type { PermissionDecision, PlanRequest, ToolContext } from "@/agent/tools";
 import { setIndicator, TabSession } from "@/browser/page";
 import { detachTabs } from "@/browser/cdp";
 import {
-  appendStream, fileKey, lastAssistant, titleFrom, uid, upsertTool,
+  appendStream, fileKey, lastAssistant, titleFrom, uid, upsertTool, uploadKey, UPLOAD_DIR,
+  type StagedUpload, type UserFile,
   type BgToPanel, type ChatSummary, type ChatView, type Item, type PanelToBg,
 } from "@/shared/chat";
 
@@ -133,16 +134,88 @@ function updateKeepalive() {
 
 // ---------- running a turn ----------
 
-async function startRun(rec: ChatRecord, text: string, tabId: number) {
+// ---------- file uploads ----------
+
+const safeName = (n: string) => n.replace(/[\/\\\0]/g, "_").replace(/^\.+$/, "_").trim().slice(0, 200) || "file";
+
+/** "report.csv" → "report (1).csv" if taken. */
+function uniqueName(name: string, taken: Set<string>): string {
+  if (!taken.has(name)) return name;
+  const dot = name.lastIndexOf(".");
+  const [stem, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
+  for (let i = 1; ; i++) if (!taken.has(`${stem} (${i})${ext}`)) return `${stem} (${i})${ext}`;
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/** Upload staged files into the sandbox's upload folder, updating the message's file chips. */
+async function uploadFiles(rec: ChatRecord, item: Extract<Item, { role: "user" }>, uploads: StagedUpload[], sandbox: SandboxSession | undefined) {
+  const files = item.files ?? [];
+  const fail = (error: string) => {
+    for (const f of files) if (f.status === "uploading") Object.assign(f, { status: "failed", error });
+    itemChanged(rec.id, item);
+  };
+  try {
+    if (!sandbox) return fail("Docker sandboxes aren't set up (Settings → Docker sandboxes).");
+    const sbx = await sandbox.get();
+    const listed = await sbx.run(["sh", "-c", 'mkdir -p "$1" && ls -1A "$1"', "sh", UPLOAD_DIR]);
+    const taken = new Set(listed.stdout.split("\n").filter(Boolean));
+    for (let i = 0; i < uploads.length; i++) {
+      const u = uploads[i];
+      const f = files[i];
+      try {
+        const stored = (await chrome.storage.local.get(uploadKey(u.id)))[uploadKey(u.id)] as { base64: string } | undefined;
+        if (!stored) throw new Error("The file's data was not found.");
+        const name = uniqueName(safeName(u.name), taken);
+        taken.add(name);
+        const path = `${UPLOAD_DIR}/${name}`;
+        await uploadSandboxFile(sandbox.client, sbx, path, base64ToBytes(stored.base64));
+        Object.assign(f, { status: "uploaded", path, name });
+      } catch (e) {
+        Object.assign(f, { status: "failed", error: describeSandboxError(e) });
+      }
+      itemChanged(rec.id, item);
+    }
+  } catch (e) {
+    fail(describeSandboxError(e));
+  } finally {
+    await chrome.storage.local.remove(uploads.map((u) => uploadKey(u.id)));
+    saveSoon(rec);
+  }
+}
+
+const formatBytes = (n: number) => (n < 1024 ? `${n} B` : n < 1024 ** 2 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 ** 2).toFixed(1)} MB`);
+
+/** The user's turn as the model sees it: their text plus a list of what they uploaded. */
+function userContent(text: string, files: UserFile[] | undefined): string {
+  if (!files?.length) return text;
+  const ok = files.filter((f) => f.status === "uploaded");
+  const failed = files.filter((f) => f.status === "failed");
+  const lines = [
+    ...ok.map((f) => `- ${f.path} (${formatBytes(f.size)}, ${f.mime || "unknown type"})`),
+    ...failed.map((f) => `- ${f.name}: upload failed (${f.error ?? "unknown error"})`),
+  ];
+  const note = `<user_uploads>\nThe user uploaded ${files.length} file${files.length === 1 ? "" : "s"} with this message${ok.length ? ` into the Docker sandbox at ${UPLOAD_DIR}/` : ""}:\n${lines.join("\n")}\n</user_uploads>`;
+  return text.trim() ? `${text}\n\n${note}` : `(The user sent files without a message.)\n\n${note}`;
+}
+
+async function startRun(rec: ChatRecord, text: string, tabId: number, opts: { uploads?: StagedUpload[]; files?: UserFile[] } = {}) {
   const settings = await loadSettings();
   const session = rec.tabs ? TabSession.restore(rec.tabs) : new TabSession(tabId);
   if (!session.has(tabId)) await session.add(tabId);
   await session.group();
   rec.tabs = session.toJSON();
 
-  addItem(rec, { id: uid(), role: "user", text });
-  rec.history.push({ role: "user", content: text });
-  if (rec.title === "New chat") rec.title = titleFrom(text);
+  const files: UserFile[] | undefined =
+    opts.files?.map((f) => ({ ...f })) ?? opts.uploads?.map((u) => ({ name: u.name, size: u.size, mime: u.mime, status: "uploading" as const }));
+  const userItem: Extract<Item, { role: "user" }> = { id: uid(), role: "user", text, ...(files?.length ? { files } : {}) };
+  addItem(rec, userItem);
+  if (rec.title === "New chat") rec.title = titleFrom(text.trim() || files?.map((f) => f.name).join(", ") || "Files");
 
   const run: Running = { controller: new AbortController(), session, allowed: new Set(rec.allowedDomains) };
   running.set(rec.id, run);
@@ -159,6 +232,10 @@ async function startRun(rec: ChatRecord, text: string, tabId: number) {
   } catch (e) {
     addItem(rec, { id: uid(), role: "notice", tone: "error", text: `Docker sandbox unavailable: ${describeSandboxError(e)}` });
   }
+
+  // Attached files go into the sandbox before the agent starts, so it can use them right away.
+  if (opts.uploads?.length) await uploadFiles(rec, userItem, opts.uploads, sandbox);
+  rec.history.push({ role: "user", content: userContent(text, userItem.files) });
 
   const ctx: ToolContext = {
     tabs: session,
@@ -301,7 +378,7 @@ async function onPanelMessage(port: chrome.runtime.Port, msg: PanelToBg) {
       rec.mode = msg.mode;
       state.chatId = rec.id;
       post(port, { type: "chat", chat: viewOf(rec) });
-      startRun(rec, msg.text, msg.tabId);
+      startRun(rec, msg.text, msg.tabId, { uploads: msg.uploads });
       return;
     }
     case "stop":
@@ -316,7 +393,7 @@ async function onPanelMessage(port: chrome.runtime.Port, msg: PanelToBg) {
         (m) => m.role === "user" && (typeof m.content === "string" || !m.content.some((b) => b.type === "tool_result")),
       );
       if (itemIdx < 0 || histIdx < 0) return;
-      const text = (rec.items[itemIdx] as Extract<Item, { role: "user" }>).text;
+      const { text, files } = rec.items[itemIdx] as Extract<Item, { role: "user" }>;
       // Files shared by the replaced reply go with it.
       const dropped = rec.items.slice(itemIdx).flatMap((it) => (it.role === "assistant" ? it.parts.flatMap((p) => (p.kind === "file" ? [fileKey(p.file.id)] : [])) : []));
       if (dropped.length) await chrome.storage.local.remove(dropped);
@@ -325,7 +402,8 @@ async function onPanelMessage(port: chrome.runtime.Port, msg: PanelToBg) {
       rec.mode = msg.mode;
       state.chatId = rec.id;
       post(port, { type: "chat", chat: viewOf(rec) });
-      startRun(rec, text, msg.tabId);
+      // Files already in the sandbox are listed again, not re-uploaded.
+      startRun(rec, text, msg.tabId, { files: files?.filter((f) => f.status === "uploaded") });
       return;
     }
     case "mode": {

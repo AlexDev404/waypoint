@@ -54,7 +54,7 @@ function sandboxResource(base, uid, status = "running") {
   };
 }
 
-function handleDocker(req, res, body, base) {
+function handleDocker(req, res, body, base, raw = Buffer.from(body)) {
   const url = new URL(req.url, base);
   const auth = req.headers.authorization ?? "";
   const json = (code, obj, headers = {}) => {
@@ -127,6 +127,10 @@ function handleDocker(req, res, body, base) {
       }
       let stdout = "", stderr = "", exitCode = 0;
       if (cmd[0] === "mkdir" || cmd[0] === "chmod") stdout = "";
+      else if (cmd[0] === "sh" && /ls -1A/.test(cmd[2] ?? "")) {
+        const dir = cmd[4] + "/";
+        stdout = [...docker.files.keys()].filter((k) => k.startsWith(`${uid}:${dir}`)).map((k) => k.slice(uid.length + 1 + dir.length)).join("\n");
+      }
       else if (cmd[0] === "sh" && cmd[1] === "-c") {
         const c = cmd[2];
         const wc = c.match(/^wc -c < (\S+)$/);
@@ -140,8 +144,9 @@ function handleDocker(req, res, body, base) {
     if (path === "/v1/files/content") {
       const fp = url.searchParams.get("path");
       if (req.method === "PUT") {
-        docker.files.set(fsKey(fp), Buffer.from(body));
-        return json(200, { info: { path: fp, size: String(Buffer.byteLength(body)), mode: 420 } });
+        docker.files.set(fsKey(fp), raw);
+        docker.directWrites = (docker.directWrites ?? []).concat(fp);
+        return json(200, { info: { path: fp, size: String(raw.length), mode: 420 } });
       }
       if (req.method === "GET") {
         const f = docker.files.get(fsKey(fp)) ?? docker.globalFiles.get(fp);
@@ -185,11 +190,13 @@ export function startMock(port, logFile) {
       res.writeHead(204, { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" });
       return res.end();
     }
-    let body = "";
-    req.on("data", (c) => (body += c));
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
     req.on("end", () => {
+      const raw = Buffer.concat(chunks);
+      const body = raw.toString("utf8");
       if (req.url.startsWith("/docker/")) {
-        if (handleDocker(req, res, body, base) !== null) return;
+        if (handleDocker(req, res, body, base, raw) !== null) return;
       }
       const entry = { method: req.method, url: req.url, origin: req.headers.origin ?? null, apiKey: req.headers["x-api-key"] ?? null, headers: req.headers, body: body ? JSON.parse(body) : null };
       requests.push(entry);
@@ -212,6 +219,12 @@ export function startMock(port, logFile) {
         const textOf = (r) => (typeof r.content === "string" ? r.content : (r.content ?? []).filter((b) => b.type === "text").map((b) => b.text).join(""));
         const firstUser = msgs.find((m) => m.role === "user");
         const firstText = typeof firstUser.content === "string" ? firstUser.content : firstUser.content.filter((b) => b.type === "text").map((b) => b.text).join("");
+        if (firstText.includes("uploaded files")) {
+          const lastUser = msgs.filter((m) => m.role === "user").at(-1);
+          const t = typeof lastUser.content === "string" ? lastUser.content : lastUser.content.filter((b) => b.type === "text").map((b) => b.text).join("");
+          const block = t.match(/<user_uploads>[\s\S]*<\/user_uploads>/)?.[0] ?? "NO UPLOAD BLOCK";
+          return sse(res, message([{ type: "text", text: `**Uploads seen.** ${block.replace(/\n/g, " ")}` }], "end_turn"));
+        }
         if (firstText.includes("toolbox")) {
           const tree = results[1] ? textOf(results[1]) : "";
           const confirmRef = tree.match(/button "Ask to confirm" \[(ref_\d+)\]/)?.[1] ?? "ref_missing";

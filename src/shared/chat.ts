@@ -21,8 +21,32 @@ export type Part =
   | { kind: "tool"; call: ToolCallView }
   | { kind: "file"; file: SharedFile };
 
+/** Where uploaded files go in the sandbox. */
+export const UPLOAD_DIR = "/home/workspace/user_uploads";
+
+/** A file the user attached; its bytes are staged in storage under uploadKey(id) until uploaded. */
+export interface StagedUpload {
+  id: string;
+  name: string;
+  size: number;
+  mime: string;
+}
+
+export const uploadKey = (id: string) => `upload:${id}`;
+
+/** An attached file as shown on the user's message. */
+export interface UserFile {
+  name: string;
+  size: number;
+  mime: string;
+  status: "uploading" | "uploaded" | "failed";
+  /** Path in the sandbox once uploaded. */
+  path?: string;
+  error?: string;
+}
+
 export type Item =
-  | { id: string; role: "user"; text: string }
+  | { id: string; role: "user"; text: string; files?: UserFile[] }
   | { id: string; role: "assistant"; parts: Part[] }
   | { id: string; role: "notice"; tone: "error" | "info"; text: string };
 
@@ -53,7 +77,7 @@ export interface ChatSummary {
 export type PanelToBg =
   | { type: "open"; chatId: string | null }
   | { type: "new" }
-  | { type: "send"; chatId: string | null; text: string; tabId: number; mode: PermissionMode }
+  | { type: "send"; chatId: string | null; text: string; tabId: number; mode: PermissionMode; uploads?: StagedUpload[] }
   | { type: "stop"; chatId: string }
   /** Drop the last reply and run the last user message again. */
   | { type: "regenerate"; chatId: string; tabId: number; mode: PermissionMode }

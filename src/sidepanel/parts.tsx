@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
-  CheckIcon, ChevronDownIcon, DownloadIcon, ExternalLinkIcon, FileIcon, FileSpreadsheetIcon, ChevronRightIcon, CircleDashedIcon, CircleIcon, CircleXIcon, ListTodoIcon,
+  CheckIcon, ChevronDownIcon, DownloadIcon, PaperclipIcon, XIcon, ExternalLinkIcon, FileIcon, FileSpreadsheetIcon, ChevronRightIcon, CircleDashedIcon, CircleIcon, CircleXIcon, ListTodoIcon,
   Loader2Icon, MapIcon, PauseCircleIcon, ShieldAlertIcon, CompassIcon, TriangleAlertIcon,
 } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -19,12 +19,54 @@ import type { PermissionDecision, PermissionRequest, PlanRequest, TodoItem } fro
 // ---------- chat items ----------
 
 export type { Item, Part } from "@/shared/chat";
-import { fileKey, type Part, type SharedFile } from "@/shared/chat";
+import { fileKey, type Part, type SharedFile, type UserFile } from "@/shared/chat";
 
-export function UserMessage({ text }: { text: string }) {
+export function UserMessage({ text, files }: { text: string; files?: UserFile[] }) {
   return (
-    <div className="flex justify-end">
-      <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-secondary px-3.5 py-2 text-sm text-secondary-foreground">{text}</div>
+    <div className="flex flex-col items-end gap-1.5">
+      {files && files.length > 0 && (
+        <div className="flex max-w-[85%] flex-wrap justify-end gap-1.5">
+          {files.map((f, i) => (
+            <FileChip key={i} name={f.name} size={f.size} status={f.status} detail={f.status === "failed" ? f.error : f.path} />
+          ))}
+        </div>
+      )}
+      {text.trim() && <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-secondary px-3.5 py-2 text-sm text-secondary-foreground">{text}</div>}
+    </div>
+  );
+}
+
+/** A compact file badge: used for attachments in the composer and on sent messages. */
+export function FileChip({ name, size, status, detail, onRemove }: {
+  name: string;
+  size: number;
+  status?: UserFile["status"];
+  detail?: string;
+  onRemove?: () => void;
+}) {
+  return (
+    <div
+      className={cn("flex max-w-56 items-center gap-1.5 rounded-lg border bg-card px-2 py-1 text-xs", status === "failed" && "border-destructive/50")}
+      title={detail ?? name}
+      data-upload={name}
+      data-status={status ?? "attached"}
+    >
+      {status === "uploading" ? (
+        <Loader2Icon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
+      ) : status === "failed" ? (
+        <CircleXIcon className="size-3.5 shrink-0 text-destructive" />
+      ) : status === "uploaded" ? (
+        <CheckIcon className="size-3.5 shrink-0 text-brand" />
+      ) : (
+        <PaperclipIcon className="size-3.5 shrink-0 text-muted-foreground" />
+      )}
+      <span className="min-w-0 truncate">{name}</span>
+      <span className="shrink-0 text-muted-foreground">{formatSize(size)}</span>
+      {onRemove && (
+        <button type="button" className="shrink-0 rounded text-muted-foreground hover:text-foreground" title={`Remove ${name}`} onClick={onRemove}>
+          <XIcon className="size-3.5" />
+        </button>
+      )}
     </div>
   );
 }

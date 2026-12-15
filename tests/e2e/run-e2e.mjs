@@ -2,6 +2,7 @@
 // driven through its own UI against a local Anthropic-compatible mock server.
 // No real API calls, nothing touches your Chrome profile.  Run: npm run test:e2e
 import fs from "node:fs";
+import crypto from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { launchPipe, session, sleep } from "./cdp.mjs";
@@ -331,6 +332,59 @@ try {
   const doneCount = regenText.split("Toolbox done.").length - 1;
   check("Regenerate re-runs the last message and replaces the reply", regenDone && after > before && userCount === 1 && doneCount === 1, `requests ${before}→${after}, prompt shown ${userCount}×, reply shown ${doneCount}×`);
   await shot(sp2, "sidepanel-regenerate.png");
+
+  // ---- 8. File uploads into the sandbox ----
+  phase = "8. File uploads into the sandbox";
+  console.log(`PHASE ${phase}`);
+  const upDir = fileURLToPath(new URL("uploads/", OUT));
+  fs.mkdirSync(upDir, { recursive: true });
+  const csvPath = upDir + "data.csv", binPath = upDir + "photo.bin";
+  fs.writeFileSync(csvPath, "a,b\n1,2\n");
+  const binBytes = crypto.randomBytes(200 * 1024);
+  fs.writeFileSync(binPath, binBytes);
+  await sp2.eval(`document.querySelector('button[title="New chat"]').click(), true`);
+  await sleep(600);
+  const { root } = await sp2.send("DOM.getDocument", { depth: -1 });
+  const { nodeId } = await sp2.send("DOM.querySelector", { nodeId: root.nodeId, selector: 'input[type="file"]' });
+  await sp2.send("DOM.setFileInputFiles", { nodeId, files: [csvPath, binPath] });
+  let chips = "";
+  for (let i = 0; i < 20 && !chips.includes("photo.bin"); i++) {
+    await sleep(200);
+    chips = await sp2.eval(`[...document.querySelectorAll('[data-upload]')].map((c) => c.dataset.upload + ":" + c.dataset.status).join(",")`);
+  }
+  check("attached files show as chips before sending", chips === "data.csv:attached,photo.bin:attached", chips);
+  await sp2.eval(setValue("textarea", "Look at the uploaded files."));
+  await sleep(200);
+  await sp2.eval(`document.querySelector('button[title="Send"]').click(), true`);
+  let upText = "";
+  for (let i = 0; i < 100 && !/Uploads seen\.|API error/.test(upText); i++) {
+    await sleep(300);
+    await sp2.eval(clickText("Allow on this site"));
+    upText = await sp2.eval("document.body.innerText");
+  }
+  const upUid = [...docker.files.keys()].find((k) => k.endsWith(":/home/workspace/user_uploads/photo.bin"))?.split(":")[0];
+  const storedBin = upUid && docker.files.get(`${upUid}:/home/workspace/user_uploads/photo.bin`);
+  check("files uploaded to /home/workspace/user_uploads byte for byte", !!storedBin && Buffer.compare(storedBin, binBytes) === 0 && docker.files.get(`${upUid}:/home/workspace/user_uploads/data.csv`)?.toString() === "a,b\n1,2\n");
+  check("uploads use the direct WriteFile endpoint (scoped credential)", (docker.directWrites ?? []).filter((p) => p.startsWith("/home/workspace/user_uploads/")).length === 2, JSON.stringify(docker.directWrites ?? []));
+  check("agent is told about the uploads", /Uploads seen\. <user_uploads> The user uploaded 2 files[^|]*\/home\/workspace\/user_uploads\/data\.csv[^|]*photo\.bin/.test(upText), upText.match(/Uploads seen\.[^\n]*/)?.[0]?.slice(0, 220) ?? "no reply");
+  const sentChips = await sp2.eval(`[...document.querySelectorAll('[data-upload]')].map((c) => c.dataset.upload + ":" + c.dataset.status).join(",")`);
+  check("message chips show the files as uploaded", sentChips === "data.csv:uploaded,photo.bin:uploaded", sentChips);
+  const sysUp = requests.filter((r) => r.body?.system).at(-1)?.body.system.map((b) => b.text).join("\n") ?? "";
+  check("system prompt explains the upload folder", sysUp.includes("/home/workspace/user_uploads/") && sysUp.includes("<user_uploads>"));
+  // Same name again: kept, not overwritten.
+  const { root: root2 } = await sp2.send("DOM.getDocument", { depth: -1 });
+  const { nodeId: n2 } = await sp2.send("DOM.querySelector", { nodeId: root2.nodeId, selector: 'input[type="file"]' });
+  await sp2.send("DOM.setFileInputFiles", { nodeId: n2, files: [csvPath] });
+  await sleep(600);
+  await sp2.eval(setValue("textarea", "Another one: uploaded files again."));
+  await sleep(200);
+  await sp2.eval(`document.querySelector('button[title="Send"]').click(), true`);
+  for (let i = 0; i < 60; i++) {
+    await sleep(300);
+    if ((await sp2.eval("document.body.innerText")).split("Uploads seen.").length > 2) break;
+  }
+  check("a second file with the same name gets a numbered name", docker.files.has(`${upUid}:/home/workspace/user_uploads/data (1).csv`), [...docker.files.keys()].filter((k) => k.includes("user_uploads")).map((k) => k.split(":")[1]).join(", "));
+  await shot(sp2, "sidepanel-uploads.png");
 
   check("no page or extension errors", errors.length === 0, errors.slice(0, 3).join(" ; "));
 } catch (e) {

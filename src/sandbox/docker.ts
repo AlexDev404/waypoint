@@ -73,6 +73,33 @@ export async function writeSandboxFile(sbx: Sandbox, path: string, content: stri
   }
 }
 
+/**
+ * Upload a file's bytes straight to the sandbox (WriteFile: PUT <endpoint>/v1/files/content)
+ * with a short-lived credential scoped to this sandbox. Falls back to writeSandboxFile
+ * (base64 through exec) if the direct route fails.
+ */
+export async function uploadSandboxFile(client: Sandboxes, sbx: Sandbox, path: string, bytes: Uint8Array): Promise<"direct" | "exec"> {
+  const dir = path.replace(/\/[^/]*$/, "");
+  if (dir) await sbx.run(["mkdir", "-p", dir]);
+  try {
+    const endpoint = (sbx.core as { endpoint?: { uri?: string } } | undefined)?.endpoint?.uri;
+    if (!endpoint) throw new Error("no endpoint");
+    const cred = (await client.createEndpointCredential({ name: sbx.name, body: { permissions: ["sandboxesFilesWrite"], ttl: "300s" } })) as { token?: string };
+    if (!cred.token) throw new Error("no credential");
+    const url = `${endpoint.replace(/\/+$/, "")}/v1/files/content?path=${encodeURIComponent(path)}&mode=420`;
+    const res = await fetch(url, {
+      method: "PUT",
+      headers: { authorization: `Bearer ${cred.token}`, "content-type": "application/octet-stream" },
+      body: new Blob([bytes as Uint8Array<ArrayBuffer>]),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return "direct";
+  } catch {
+    await writeSandboxFile(sbx, path, bytes);
+    return "exec";
+  }
+}
+
 /** Plain-language message for SDK errors. */
 export function describeSandboxError(e: unknown): string {
   if (e instanceof AuthenticationError) return "Docker rejected the login. Check your Docker ID and access token in Settings.";
