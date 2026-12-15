@@ -297,8 +297,9 @@ const OVERLAY_CSS = `
   box-shadow: inset 0 0 0 2px rgba(${ACCENT}, .9), inset 0 0 90px 12px rgba(${ACCENT}, .45);
   animation: pulse 2.4s ease-in-out infinite; }
 @keyframes pulse { 0%, 100% { opacity: .65 } 50% { opacity: 1 } }
-.pointer { position: fixed; left: 0; top: 0; width: 22px; height: 22px; pointer-events: none; z-index: 2147483647;
-  transform: translate(-100px, -100px); transition: transform .38s cubic-bezier(.3, .7, .3, 1); filter: drop-shadow(0 1px 2px rgba(0,0,0,.45)); }
+.pointer { position: fixed; left: 0; top: 0; width: 28px; height: 28px; pointer-events: none; z-index: 2147483647;
+  transform: translate(-100px, -100px); transition: transform .38s cubic-bezier(.3, .7, .3, 1);
+  filter: drop-shadow(0 2px 3px rgba(0,0,0,.35)) drop-shadow(0 0 4px rgba(${ACCENT}, .55)); }
 .ripple { position: fixed; width: 28px; height: 28px; margin: -14px 0 0 -14px; border-radius: 50%; pointer-events: none; z-index: 2147483647;
   border: 2px solid rgba(${ACCENT}, .95); animation: ripple .5s ease-out forwards; }
 @keyframes ripple { from { transform: scale(.3); opacity: 1 } to { transform: scale(1.6); opacity: 0 } }
@@ -311,7 +312,15 @@ const OVERLAY_CSS = `
 .stop:hover { background: rgba(255,255,255,.24); }
 .hidden { display: none !important; }
 `;
-const POINTER_SVG = `<svg viewBox="0 0 24 24" width="22" height="22"><path d="M4 2.5 L4 19 L8.6 14.6 L11.6 21.2 L14.4 20 L11.4 13.4 L17.8 13.4 Z" fill="rgb(${ACCENT})" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg>`;
+// macOS-style arrow: black fill, white border, soft shadow. Helmsman's own touch is
+// the outer outline in the accent colour (plus a faint accent glow in .pointer).
+const ARROW = "M5 3 L5 22.5 L9.6 18.2 L12.6 25 L16 23.5 L13.1 16.9 L19.6 16.9 Z";
+const POINTER_TIP = { x: 5, y: 3 }; // where the arrow points, inside the 28px icon
+const POINTER_SVG = `<svg viewBox="0 0 28 28" width="28" height="28">
+  <path d="${ARROW}" fill="none" stroke="rgb(${ACCENT})" stroke-width="5.2" stroke-linejoin="round"/>
+  <path d="${ARROW}" fill="none" stroke="#fff" stroke-width="2.6" stroke-linejoin="round"/>
+  <path d="${ARROW}" fill="#111"/>
+</svg>`;
 
 let overlay: { host: HTMLElement; root: ShadowRoot; pointer: HTMLElement } | null = null;
 let pointerPos = { x: -100, y: -100 };
@@ -353,8 +362,7 @@ function pointerTo(x: number, y: number, ripple = false): Promise<void> {
   const o = ensureOverlay();
   const dist = Math.hypot(x - pointerPos.x, y - pointerPos.y);
   pointerPos = { x, y };
-  // The arrow's tip is at (4, 2.5) inside the 22px icon.
-  o.pointer.style.transform = `translate(${x - 4}px, ${y - 2.5}px)`;
+  o.pointer.style.transform = `translate(${x - POINTER_TIP.x}px, ${y - POINTER_TIP.y}px)`;
   const wait = dist < 2 ? 0 : 380;
   return new Promise((resolve) =>
     setTimeout(() => {
