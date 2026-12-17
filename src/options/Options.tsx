@@ -221,6 +221,25 @@ export function Options() {
               <Input id="maxtok" type="number" min={1024} step={1024} value={form.maxTokens} onChange={(e) => set("maxTokens", Math.max(1024, Number(e.target.value) || 1024))} />
             </Field>
           </div>
+          <div className="grid grid-cols-2 gap-4">
+            <Field label="Request size limit (MB)" htmlFor="ctxlimit" hint="Your server's limit (HTTP 413 above it). Chats are compacted into a summary at 80% of it.">
+              <Input id="ctxlimit" type="number" min={0.5} step={0.5} value={form.contextLimitMB} onChange={(e) => set("contextLimitMB", Math.max(0.5, Number(e.target.value) || 3))} />
+            </Field>
+            <Field label="Message history" htmlFor="inhist" hint="Sent messages the Up arrow can bring back.">
+              <Input id="inhist" type="number" min={0} max={1000} step={10} value={form.inputHistorySize} onChange={(e) => set("inputHistorySize", Math.min(1000, Math.max(0, Math.round(Number(e.target.value) || 0))))} />
+            </Field>
+          </div>
+          <Field label="Viewing sandbox images" hint="With a helper, a separate model call looks at each image and the agent gets a detailed description, which keeps chats small. The agent can still ask to see an image directly when it must.">
+            <Select value={form.imageViewing} onValueChange={(v) => v && set("imageViewing", v as Settings["imageViewing"])}>
+              <SelectTrigger className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="helper">Describe with a helper (smaller chats)</SelectItem>
+                <SelectItem value="direct">Show images to the agent directly</SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
           <Field label="Web search" hint="Anthropic's server-side web_search tool. Auto: on with Anthropic's API, off for custom servers (some reject it).">
             <Select value={form.webSearch} onValueChange={(v) => v && set("webSearch", v as Settings["webSearch"])}>
               <SelectTrigger className="w-full">

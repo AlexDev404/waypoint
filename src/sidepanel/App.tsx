@@ -10,7 +10,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { listModels, type ModelInfo } from "@/lib/anthropic";
 import { sandboxConfigured, type PermissionMode } from "@/lib/settings";
-import { uploadKey, uid, type StagedUpload } from "@/shared/chat";
+import { uploadKey, uid, type RecoverAction, type StagedUpload } from "@/shared/chat";
 import { useSettings } from "@/lib/use-settings";
 import { modelDisplayName } from "@/agent/system";
 import prompts from "@/prompts/prompts.json";
@@ -43,6 +43,8 @@ function ago(ts: number): string {
   return h < 24 ? `${h}h ago` : `${Math.round(h / 24)}d ago`;
 }
 
+const INPUT_HISTORY_KEY = "inputHistory";
+
 export function App() {
   const [settings, saveSettings] = useSettings();
   const { chat, chats, post } = useChat();
@@ -50,6 +52,45 @@ export function App() {
   const [attachments, setAttachments] = useState<StagedUpload[]>([]);
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  // Up/Down arrow recall of sent messages (oldest first), persisted across sessions.
+  const [sent, setSent] = useState<string[]>([]);
+  const browse = useRef<{ index: number; draft: string } | null>(null);
+  useEffect(() => {
+    chrome.storage.local.get(INPUT_HISTORY_KEY).then((r) => setSent((r[INPUT_HISTORY_KEY] as string[] | undefined) ?? []));
+  }, []);
+
+  function remember(text: string) {
+    const max = Math.max(0, settings?.inputHistorySize ?? 50);
+    const next = [...sent.filter((t) => t !== text), text].slice(-max);
+    setSent(next);
+    chrome.storage.local.set({ [INPUT_HISTORY_KEY]: next });
+  }
+
+  /** Up on the first line / Down on the last line step through sent messages. */
+  function recall(e: React.KeyboardEvent<HTMLTextAreaElement>): boolean {
+    const el = e.currentTarget;
+    const before = el.value.slice(0, el.selectionStart);
+    const after = el.value.slice(el.selectionEnd);
+    if (e.key === "ArrowUp" && !before.includes("\n") && sent.length && (el.value === "" || browse.current)) {
+      const cur = browse.current ?? { index: sent.length, draft: el.value };
+      if (cur.index === 0) return true;
+      browse.current = { ...cur, index: cur.index - 1 };
+      setInput(sent[cur.index - 1]);
+      return true;
+    }
+    if (e.key === "ArrowDown" && !after.includes("\n") && browse.current) {
+      const cur = browse.current;
+      if (cur.index >= sent.length - 1) {
+        browse.current = null;
+        setInput(cur.draft);
+      } else {
+        browse.current = { ...cur, index: cur.index + 1 };
+        setInput(sent[cur.index + 1]);
+      }
+      return true;
+    }
+    return false;
+  }
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [draftMode, setDraftMode] = useState<PermissionMode>("ask");
   const [chips, setChips] = useState<ChipSet | null>(null);
@@ -93,6 +134,20 @@ export function App() {
     return list.map((m) => ({ value: m.id, label: m.name !== m.id ? m.name : modelDisplayName(m.id) }));
   }, [models, settings]);
 
+  async function editMessage(itemId: string, text: string) {
+    if (!chat) return;
+    const tab = await activeTab();
+    if (!tab?.id) return;
+    post({ type: "edit", chatId: chat.id, itemId, text, tabId: tab.id, mode });
+  }
+
+  async function recover(noticeId: string, action: RecoverAction) {
+    if (!chat) return;
+    const tab = await activeTab();
+    if (!tab?.id) return;
+    post({ type: "recover", chatId: chat.id, noticeId, action, tabId: tab.id, mode });
+  }
+
   async function regenerate() {
     if (!chat) return;
     const tab = await activeTab();
@@ -127,6 +182,8 @@ export function App() {
     const tab = await activeTab();
     if (tab?.id === undefined) return;
     setInput("");
+    browse.current = null;
+    if (text.trim()) remember(text);
     const uploads = attachments;
     setAttachments([]);
     post({ type: "send", chatId: chat?.id ?? null, text, tabId: tab.id, mode, ...(uploads.length ? { uploads } : {}) });
@@ -141,6 +198,11 @@ export function App() {
   if (!settings.apiKey) return <SetupNeeded />;
 
   const items = chat?.items ?? [];
+  const regenerateButton = (
+    <Button size="xs" variant="ghost" className="text-muted-foreground" title="Run your last message again" onClick={regenerate}>
+      <RotateCcwIcon /> Regenerate
+    </Button>
+  );
   const canUpload = sandboxConfigured(settings);
 
   return (
@@ -197,21 +259,23 @@ export function App() {
         ) : (
           <div className="space-y-4 p-3">
             {items.map((it, i) =>
-              it.role === "user" ? <UserMessage key={it.id} text={it.text} files={it.files} /> :
+              it.role === "user" ? (
+                <UserMessage key={it.id} text={it.text} files={it.files} onEdit={!running && it.h !== undefined ? (text) => editMessage(it.id, text) : undefined} />
+              ) :
               it.role === "assistant" ? (
-                <AssistantMessage key={it.id} parts={it.parts} running={running && i === items.length - 1} waiting={!!(chat?.permission || chat?.plan)} />
+                <AssistantMessage
+                  key={it.id}
+                  parts={it.parts}
+                  running={running && i === items.length - 1}
+                  waiting={!!(chat?.permission || chat?.plan)}
+                  footer={!running && i === items.length - 1 ? regenerateButton : undefined}
+                />
               ) : (
-                <Notice key={it.id} tone={it.tone} text={it.text} />
+                <Notice key={it.id} tone={it.tone} text={it.text} actions={it.actions} onAction={(a) => recover(it.id, a)} />
               ),
             )}
             {running && items[items.length - 1]?.role !== "assistant" && <AssistantMessage parts={[]} running waiting={false} />}
-            {!running && chat && items.some((it) => it.role === "user") && items[items.length - 1]?.role !== "user" && (
-              <div className="flex">
-                <Button size="xs" variant="ghost" className="text-muted-foreground" title="Run your last message again" onClick={regenerate}>
-                  <RotateCcwIcon /> Regenerate
-                </Button>
-              </div>
-            )}
+            {!running && chat && items.some((it) => it.role === "user") && items[items.length - 1]?.role === "notice" && <div className="flex">{regenerateButton}</div>}
           </div>
         )}
         <div ref={bottom} />
@@ -245,13 +309,20 @@ export function App() {
           )}
           <Textarea
             value={input}
-            onChange={(e) => setInput(e.target.value)}
+            onChange={(e) => {
+              browse.current = null;
+              setInput(e.target.value);
+            }}
             onPaste={(e) => {
               if (!canUpload || !e.clipboardData.files.length) return;
               e.preventDefault();
               attach(e.clipboardData.files);
             }}
             onKeyDown={(e) => {
+              if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.shiftKey && !e.altKey && recall(e)) {
+                e.preventDefault();
+                return;
+              }
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 send(input);

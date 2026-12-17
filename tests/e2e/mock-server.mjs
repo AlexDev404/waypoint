@@ -236,6 +236,33 @@ export function startMock(port, logFile) {
         const textOf = (r) => (typeof r.content === "string" ? r.content : (r.content ?? []).filter((b) => b.type === "text").map((b) => b.text).join(""));
         const firstUser = msgs.find((m) => m.role === "user");
         const firstText = typeof firstUser.content === "string" ? firstUser.content : firstUser.content.filter((b) => b.type === "text").map((b) => b.text).join("");
+        const sysText = typeof entry.body.system === "string" ? entry.body.system : (entry.body.system ?? []).map((b) => b.text).join("\n");
+        // Vision helper and compaction requests (separate calls made by Waypoint).
+        if (sysText.startsWith("You are a vision helper")) {
+          docker.helperRequests = (docker.helperRequests ?? 0) + 1;
+          docker.helperSawImage = JSON.stringify(entry.body.messages).includes('"type":"image"');
+          return sse(res, message([{ type: "text", text: "HELPER: a green striped test image, 64×48, no text." }], "end_turn"));
+        }
+        if (sysText.startsWith("You write compact summaries")) {
+          docker.compactRequests = (docker.compactRequests ?? 0) + 1;
+          docker.compactInputBytes = Buffer.byteLength(JSON.stringify(entry.body));
+          return sse(res, message([{ type: "text", text: "SUMMARY: the user asked to fill the context; eight large script results were read; next step is to report back." }], "end_turn"));
+        }
+        if (firstText.includes("<conversation_summary>") && firstText.includes("fill the context")) {
+          return sse(res, message([{ type: "text", text: `**Compaction done.** Restarted with ${msgs.length} message(s).` }], "end_turn"));
+        }
+        if (firstText.includes("fill the context")) {
+          if (step < 8) return sse(res, message([{ type: "tool_use", id: `big_${step}`, name: "javascript_tool", input: { code: "return 'x'.repeat(49000);" } }], "tool_use"));
+          return sse(res, message([{ type: "text", text: "**Not compacted.**" }], "end_turn"));
+        }
+        if (firstText.includes("huge payload")) {
+          docker.payload413 = (docker.payload413 ?? 0) + 1;
+          if (docker.payload413 === 1) {
+            res.writeHead(413, { "content-type": "text/html" });
+            return res.end("<html><head><title>413 Request Entity Too Large</title></head><body>413 Request Entity Too Large</body></html>");
+          }
+          return sse(res, message([{ type: "text", text: "**Recovered.** Here is code:\n\n```js\nconsole.log(1);\n```" }], "end_turn"));
+        }
         if (firstText.includes("uploaded files")) {
           const lastUser = msgs.filter((m) => m.role === "user").at(-1);
           const t = typeof lastUser.content === "string" ? lastUser.content : lastUser.content.filter((b) => b.type === "text").map((b) => b.text).join("");
@@ -256,9 +283,10 @@ export function startMock(port, logFile) {
             [{ type: "tool_use", id: "tb_6", name: "read_console_messages", input: { pattern: "waypoint-check" } }],
             [{ type: "tool_use", id: "tb_9", name: "javascript_tool", input: { code: "await new Promise((r) => setTimeout(r, 3000)); return 'late';", timeout_seconds: 1 } }],
             // One call per step: the script advances by counting tool results.
-            [{ type: "tool_use", id: "vi_small", name: "view_image", input: { path: "/workspace/small.png" } }],
-            [{ type: "tool_use", id: "vi_big", name: "view_image", input: { path: "/workspace/big.png" } }],
-            [{ type: "tool_use", id: "vi_svg", name: "view_image", input: { path: "/workspace/logo.svg" } }],
+            [{ type: "tool_use", id: "vi_small", name: "view_image", input: { path: "/workspace/small.png", direct: true } }],
+            [{ type: "tool_use", id: "vi_big", name: "view_image", input: { path: "/workspace/big.png", direct: true, detail: "high" } }],
+            [{ type: "tool_use", id: "vi_svg", name: "view_image", input: { path: "/workspace/logo.svg", direct: true } }],
+            [{ type: "tool_use", id: "vi_helper", name: "view_image", input: { path: "/workspace/small.png", question: "what color is it?" } }],
             [{ type: "tool_use", id: "tb_8", name: "share_file", input: { file_name: "test.xlsx", sandbox_path: "/work/test.xlsx", description: "Excel test" } }],
             [{ type: "tool_use", id: "tb_7", name: "share_file", input: { file_name: "spam_review.csv", content: "#,Sender,Verdict\n1,Docker,Not spam\n2,\"Shop, Inc\",Spam\n", description: "Inbox spam review" } }],
           ];

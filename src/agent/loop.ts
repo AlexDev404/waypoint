@@ -1,6 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { webSearchEnabled, type Settings } from "@/lib/settings";
 import { buildSystem } from "./system";
+import { isPayloadTooLarge, PayloadTooLargeError, pruneImages, requestBytes, stripThinking, summarizeConversation, summaryMessage } from "./context";
 import { runTool, toolDefinitions, type ToolContext, type ToolOutput } from "./tools";
 
 export interface ToolCallView {
@@ -20,6 +21,10 @@ export interface AgentEvents {
   onThinking(delta: string): void;
   onToolStart(call: ToolCallView): void;
   onToolEnd(call: ToolCallView): void;
+  /** The conversation was compacted into a summary (sizes in bytes). */
+  onCompact?(info: { before: number; after: number; reason: "auto" | "agent" }): void;
+  /** Status line while compacting. */
+  onCompacting?(): void;
   /** Final status for the whole run. */
   onStop(reason: "end_turn" | "refusal" | "cancelled" | "max_tokens" | "error", detail?: string): void;
 }
@@ -52,6 +57,10 @@ export async function runAgent({ client, settings, model, history, ctx, events }
   let lastTabContext = await ctx.tabs.context();
   let retries = 0;
   let truncations = 0;
+  // Edited history (pruned images, compaction) can make a server reject carried-over thinking blocks.
+  let edited = false;
+  let strippedThinking = false;
+  const limit = Math.max(0.5, settings.contextLimitMB) * 1024 * 1024;
 
   // First turn: tell the model which tabs it has.
   const first = history[history.length - 1];
@@ -62,6 +71,24 @@ export async function runAgent({ client, settings, model, history, ctx, events }
 
   while (true) {
     if (ctx.signal.aborted) return events.onStop("cancelled");
+
+    // Stay under the request size limit: keep only recent images, compact when close.
+    if (pruneImages(history) > 0) edited = true;
+    let size = requestBytes([system, tools, history]);
+    if (ctx.compactRequested || size > limit * 0.8) {
+      const reason = ctx.compactRequested ? "agent" : "auto";
+      ctx.compactRequested = false;
+      events.onCompacting?.();
+      const summary = await summarizeConversation(client, model, settings.maxTokens, history, ctx.signal);
+      const restart = summaryMessage(summary);
+      lastTabContext = await ctx.tabs.context();
+      restart.content = [{ type: "text", text: restart.content as string }, { type: "text", text: `<system-reminder>${lastTabContext}</system-reminder>` }];
+      history.splice(0, history.length, restart);
+      edited = true;
+      const after = requestBytes([system, tools, history]);
+      events.onCompact?.({ before: size, after, reason });
+      size = after;
+    }
     events.onTurnStart();
 
     const stream = client.messages.stream(
@@ -85,6 +112,12 @@ export async function runAgent({ client, settings, model, history, ctx, events }
       retries = 0;
     } catch (err) {
       if (ctx.signal.aborted) return events.onStop("cancelled");
+      if (isPayloadTooLarge(err)) throw new PayloadTooLargeError(size);
+      if (err instanceof Anthropic.APIError && err.status === 400 && edited && !strippedThinking) {
+        stripThinking(history);
+        strippedThinking = true;
+        continue;
+      }
       // API errors are final; a dropped connection or unparseable tool JSON is retried.
       if (err instanceof Anthropic.APIError || retries++ >= 2) throw err;
       continue;

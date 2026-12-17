@@ -45,10 +45,14 @@ export interface UserFile {
   error?: string;
 }
 
+/** Ways out of an HTTP 413 (request too large). */
+export type RecoverAction = "strip-images" | "compact" | "new-chat-summary" | "new-chat";
+
 export type Item =
-  | { id: string; role: "user"; text: string; files?: UserFile[] }
+  /** h: index of this message in the API history; absent once the chat was compacted past it (no edit/regenerate). */
+  | { id: string; role: "user"; text: string; files?: UserFile[]; h?: number }
   | { id: string; role: "assistant"; parts: Part[] }
-  | { id: string; role: "notice"; tone: "error" | "info"; text: string };
+  | { id: string; role: "notice"; tone: "error" | "info"; text: string; actions?: { id: RecoverAction; label: string }[] };
 
 export type ChatStatus = "idle" | "running" | "interrupted";
 
@@ -79,6 +83,10 @@ export type PanelToBg =
   | { type: "new" }
   | { type: "send"; chatId: string | null; text: string; tabId: number; mode: PermissionMode; uploads?: StagedUpload[] }
   | { type: "stop"; chatId: string }
+  /** Replace one of the user's messages and rerun from there. */
+  | { type: "edit"; chatId: string; itemId: string; text: string; tabId: number; mode: PermissionMode }
+  /** Choice from the options shown after an HTTP 413. */
+  | { type: "recover"; chatId: string; noticeId: string; action: RecoverAction; tabId: number; mode: PermissionMode }
   /** Drop the last reply and run the last user message again. */
   | { type: "regenerate"; chatId: string; tabId: number; mode: PermissionMode }
   | { type: "mode"; chatId: string | null; mode: PermissionMode }

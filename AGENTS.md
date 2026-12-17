@@ -83,6 +83,16 @@ Load `dist/` at `chrome://extensions` (Developer mode → Load unpacked).
   (permission `sandboxesFilesWrite`), falling back to exec. Regenerate relists uploaded files
   without re-uploading. Sandbox file tools expand a leading `~/` (`resolvePath`); persistent agent
   files belong under `/workspace`.
+- **Request size:** `src/agent/context.ts`. Before each request the loop prunes to the 3 most
+  recent images, measures the body, and compacts (separate summary call, `COMPACT_SYSTEM`,
+  adapted from the compact-summary skill) at 80% of `contextLimitMB`. A 413 becomes
+  `PayloadTooLargeError`; the host shows `RECOVER_ACTIONS` and resumes with `startRun(..., { resume: true })`.
+  After edits to history, a 400 is retried once without thinking blocks. Tab URLs go through
+  `displayUrl` (no `data:` payloads). User items carry `h` (their index in the API history) for
+  edit/regenerate; compaction clears it.
+- **Vision helper:** with `imageViewing: "helper"`, `view_image` sends the image to a separate
+  request (`describeImage` in `host.ts`) and returns text; `direct: true` bypasses it. The agent
+  is told it got a description, deliberately.
 - **Sandbox timeouts** come from Settings (`sandboxTimeoutMinutes`, `sandboxOnTimeout`,
   `sandboxExtendWhileInUse`, default off). With extending off, `SandboxSession` refreshes
   status before each use and restarts or recreates a timed-out sandbox.

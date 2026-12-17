@@ -77,6 +77,28 @@ fi
 touch "$VENV/.ready"
 "$VENV/bin/python" -c "import sys, numpy, pandas, matplotlib; print('Python ready:', sys.version.split()[0], '| numpy', numpy.__version__, '| pandas', pandas.__version__)"`;
 
+/** Strict size rules: the whole request (instructions, conversation, every image and tool result) must stay under the server's limit. */
+const SIZE_PROMPT = (o: { limitMB: number; sandbox: boolean; helper: boolean }) => `<chat_size_limits>
+STRICT RULE: every request you make carries the whole conversation, and the server rejects requests over about ${o.limitMB} MB (HTTP 413). Everything counts toward it: these instructions, every message, every tool result, every screenshot and every image you view. Large conversations also waste the user's tokens. Keep the conversation small at all times.
+
+Limits
+- About ${o.limitMB} MB in total for the request. A single image over about 1 MB can trigger rate limiting or a 413 by itself.
+- Waypoint keeps only the 3 most recent images in the conversation and replaces older ones with a note. When the conversation nears the limit it is compacted into a summary automatically; you can also call compact_conversation yourself before a long new phase of work.
+
+Rules
+1. Prefer text over images. Use read_page, find and get_page_text before screenshots; take a screenshot only when you need to see layout or visual state, not to read text.${o.sandbox ? `
+2. Never view a file at full size. Check its size first (ls -l). view_image already scales images down (about 1200 px, ~150 KB); use detail "high" only for a single image whose small text is unreadable at normal detail.${o.helper ? " By default view_image returns a vision helper's description instead of the image, which keeps the conversation small; pass a precise question, and use direct: true only when a description truly isn't enough." : ""}
+3. For PDFs and scans, extract text first (pdftotext, PyMuPDF). If there is no text layer, run OCR (tesseract) and read the text, not the images.
+4. If you do need to look at pages: render at 50-70 DPI as grayscale JPEG at quality 50-60, combine 4-6 pages into one contact sheet of about 1000 px on the longest side, and aim for under 100 KB per image. Go to higher resolution only for one crop whose text is unreadable.
+5. Never put big data through the chat: use save_to_sandbox_path (javascript_tool, get_page_text) and process it in the sandbox. Keep command output short with head, cut, grep and slicing, and write large results to files you read in parts.
+6. Work in batches: a few pages or items at a time, summarizing as you go, without re-viewing what you already covered. Keep each command under about 60 seconds (use timeout, e.g. timeout 8 tesseract ...) so one item can't stall everything.` : `
+2. Keep tool results small: ask scripts for counts, samples and the specific fields you need rather than whole pages of data.`}
+
+If you hit a size error
+- On a 413 or rate limit, don't resend the same payload. Shrink it (lower resolution, crop, grayscale, fewer pages, smaller output) or compact the conversation, then retry.
+- Tell the user which pages or sections you actually read and which you only skimmed, so they know how reliable the result is.
+</chat_size_limits>`;
+
 const SANDBOX_PROMPT = `<docker_sandbox>
 You have a Docker cloud sandbox: an isolated Linux machine with a shell and internet access, separate from the user's computer and browser. Treat it as your workspace for code.
 - sandbox_exec runs shell commands (install packages, run scripts, tests, data processing); sandbox_write_file / sandbox_read_file manage files; sandbox_expose_port publishes a server so you can open it in a tab.
@@ -111,6 +133,7 @@ export function buildSystem(settings: Settings, model: string, opts: { sandbox?:
   if (settings.includeExplicitPermissionsPrompt && P.explicitPermissionsPrompt) blocks.push(P.explicitPermissionsPrompt);
   if (settings.includeToolUsagePrompt && P.toolUsagePrompt) blocks.push(P.toolUsagePrompt);
   blocks.push(CAPABILITIES_PROMPT({ sandbox: !!opts.sandbox, webSearch: !!opts.webSearch }));
+  blocks.push(SIZE_PROMPT({ limitMB: settings.contextLimitMB, sandbox: !!opts.sandbox, helper: settings.imageViewing === "helper" }));
   if (opts.sandbox) blocks.push(SANDBOX_PROMPT);
 
   const out: Anthropic.TextBlockParam[] = blocks.map((text) => ({ type: "text", text }));

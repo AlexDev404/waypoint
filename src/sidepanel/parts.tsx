@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { isValidElement, useEffect, useState, type ReactNode } from "react";
+import { Textarea } from "@/components/ui/textarea";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
-  CheckIcon, ChevronDownIcon, DownloadIcon, PaperclipIcon, XIcon, ExternalLinkIcon, FileIcon, FileSpreadsheetIcon, ChevronRightIcon, CircleDashedIcon, CircleIcon, CircleXIcon, ListTodoIcon,
+  CheckIcon, ChevronDownIcon, CopyIcon, DownloadIcon, PaperclipIcon, PencilIcon, XIcon, ExternalLinkIcon, FileIcon, FileSpreadsheetIcon, ChevronRightIcon, CircleDashedIcon, CircleIcon, CircleXIcon, ListTodoIcon,
   Loader2Icon, MapIcon, PauseCircleIcon, ShieldAlertIcon, CompassIcon, TriangleAlertIcon,
 } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -19,11 +20,85 @@ import type { PermissionDecision, PermissionRequest, PlanRequest, TodoItem } fro
 // ---------- chat items ----------
 
 export type { Item, Part } from "@/shared/chat";
-import { fileKey, type Part, type SharedFile, type UserFile } from "@/shared/chat";
+import { fileKey, type Part, type RecoverAction, type SharedFile, type UserFile } from "@/shared/chat";
 
-export function UserMessage({ text, files }: { text: string; files?: UserFile[] }) {
+// ---------- copy ----------
+
+async function copyText(text: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    // Clipboard API can be refused without focus: fall back to a hidden textarea.
+    const t = document.createElement("textarea");
+    t.value = text;
+    t.style.position = "fixed";
+    t.style.opacity = "0";
+    document.body.append(t);
+    t.select();
+    document.execCommand("copy");
+    t.remove();
+  }
+}
+
+export function CopyButton({ text, label = "Copy", className }: { text: string; label?: string; className?: string }) {
+  const [done, setDone] = useState(false);
   return (
-    <div className="flex flex-col items-end gap-1.5">
+    <Button
+      size="icon-xs"
+      variant="ghost"
+      className={cn("text-muted-foreground", className)}
+      title={done ? "Copied" : label}
+      data-copy={label}
+      onClick={() => copyText(text).then(() => {
+        setDone(true);
+        setTimeout(() => setDone(false), 1500);
+      })}
+    >
+      {done ? <CheckIcon /> : <CopyIcon />}
+    </Button>
+  );
+}
+
+/** Plain text of rendered Markdown children (for copying code blocks). */
+function nodeText(n: ReactNode): string {
+  if (n === null || n === undefined || typeof n === "boolean") return "";
+  if (typeof n === "string" || typeof n === "number") return String(n);
+  if (Array.isArray(n)) return n.map(nodeText).join("");
+  if (isValidElement(n)) return nodeText((n.props as { children?: ReactNode }).children);
+  return "";
+}
+
+function CodeBlock({ children }: { children?: ReactNode }) {
+  const code = nodeText(children).replace(/\n$/, "");
+  const child = Array.isArray(children) ? children[0] : children;
+  const lang = isValidElement(child) ? String((child.props as { className?: string }).className ?? "").replace(/^language-/, "") : "";
+  return (
+    <div className="not-prose my-2 overflow-hidden rounded-lg border bg-muted/40" data-codeblock>
+      <div className="flex items-center justify-between border-b px-2.5 py-0.5 text-[11px] text-muted-foreground">
+        <span>{lang || "code"}</span>
+        <CopyButton text={code} label="Copy code" />
+      </div>
+      <ScrollArea horizontal viewportClassName="max-h-96">
+        <pre className="m-0 w-max min-w-full bg-transparent p-2.5 text-xs leading-relaxed">
+          <code>{code}</code>
+        </pre>
+      </ScrollArea>
+    </div>
+  );
+}
+
+// ---------- messages ----------
+
+export function UserMessage({ text, files, onEdit }: { text: string; files?: UserFile[]; onEdit?: (text: string) => void }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(text);
+  const submit = () => {
+    if (!draft.trim() && !files?.length) return;
+    setEditing(false);
+    onEdit?.(draft);
+  };
+  return (
+    <div className="group flex flex-col items-end gap-1.5" data-user-message>
       {files && files.length > 0 && (
         <div className="flex max-w-[85%] flex-wrap justify-end gap-1.5">
           {files.map((f, i) => (
@@ -31,7 +106,40 @@ export function UserMessage({ text, files }: { text: string; files?: UserFile[] 
           ))}
         </div>
       )}
-      {text.trim() && <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-secondary px-3.5 py-2 text-sm text-secondary-foreground">{text}</div>}
+      {editing ? (
+        <div className="w-full max-w-[85%] rounded-2xl border bg-card p-2">
+          <Textarea
+            autoFocus
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                submit();
+              }
+              if (e.key === "Escape") setEditing(false);
+            }}
+            rows={2}
+            className="max-h-60 min-h-0 resize-none border-none bg-transparent shadow-none focus-visible:ring-0"
+          />
+          <div className="flex justify-end gap-1.5 pt-1">
+            <Button size="xs" variant="ghost" onClick={() => setEditing(false)}>Cancel</Button>
+            <Button size="xs" onClick={submit} title="Send the edited message and regenerate the reply">Send</Button>
+          </div>
+        </div>
+      ) : (
+        text.trim() && <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-secondary px-3.5 py-2 text-sm text-secondary-foreground">{text}</div>
+      )}
+      {!editing && (
+        <div className="flex gap-0.5 opacity-60 transition-opacity group-hover:opacity-100">
+          {text.trim() && <CopyButton text={text} label="Copy message" />}
+          {onEdit && (
+            <Button size="icon-xs" variant="ghost" className="text-muted-foreground" title="Edit message" onClick={() => { setDraft(text); setEditing(true); }}>
+              <PencilIcon />
+            </Button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -139,7 +247,7 @@ function Activity({ label }: { label: string }) {
   );
 }
 
-export function AssistantMessage({ parts, running, waiting }: { parts: Part[]; running: boolean; waiting: boolean }) {
+export function AssistantMessage({ parts, running, waiting, footer }: { parts: Part[]; running: boolean; waiting: boolean; footer?: ReactNode }) {
   // Everything up to the last action goes in the log; text after it is the reply.
   let lastTool = -1;
   parts.forEach((p, i) => p.kind === "tool" && (lastTool = i));
@@ -147,6 +255,10 @@ export function AssistantMessage({ parts, running, waiting }: { parts: Part[]; r
   const files = parts.flatMap((p) => (p.kind === "file" ? [p.file] : []));
   const log = parts.slice(0, lastTool + 1).filter((p) => p.kind !== "file");
   const rest = parts.slice(lastTool + 1).filter((p) => p.kind !== "file");
+  // What "Copy" copies: the reply text (all of it, if the agent wrote between actions too).
+  const replyText = (rest.some((p) => p.kind === "text" && p.text.trim()) ? rest : parts)
+    .flatMap((p) => (p.kind === "text" && p.text.trim() ? [p.text.trim()] : []))
+    .join("\n\n");
   const actions = log.filter((p) => p.kind === "tool").length;
 
   let activity: string | null = null;
@@ -172,6 +284,12 @@ export function AssistantMessage({ parts, running, waiting }: { parts: Part[]; r
         ) : null,
       )}
       {activity && <Activity label={activity} />}
+      {!running && (replyText || footer) && (
+        <div className="-mt-1 flex items-center gap-0.5" data-assistant-actions>
+          {replyText && <CopyButton text={replyText} label="Copy reply" />}
+          {footer}
+        </div>
+      )}
     </div>
   );
 }
@@ -323,7 +441,7 @@ function FileCard({ file }: { file: SharedFile }) {
 function Reply({ text }: { text: string }) {
   return (
     <div className="md leading-relaxed">
-      <Markdown remarkPlugins={[remarkGfm]} components={{ a: (props) => <a {...props} target="_blank" rel="noreferrer" /> }}>
+      <Markdown remarkPlugins={[remarkGfm]} components={{ a: (props) => <a {...props} target="_blank" rel="noreferrer" />, pre: ({ children }) => <CodeBlock>{children}</CodeBlock> }}>
         {text}
       </Markdown>
     </div>
@@ -414,11 +532,27 @@ function ThoughtRow({ text, standalone = false }: { text: string; standalone?: b
   );
 }
 
-export function Notice({ tone, text }: { tone: "error" | "info"; text: string }) {
+export function Notice({ tone, text, actions, onAction }: {
+  tone: "error" | "info";
+  text: string;
+  actions?: { id: RecoverAction; label: string }[];
+  onAction?: (id: RecoverAction) => void;
+}) {
   return (
     <Alert variant={tone === "error" ? "destructive" : "default"}>
       {tone === "error" ? <TriangleAlertIcon /> : <PauseCircleIcon />}
-      <AlertDescription className="text-xs">{text}</AlertDescription>
+      <AlertDescription className="text-xs">
+        <span>{text}</span>
+        {actions && actions.length > 0 && (
+          <span className="mt-2 flex flex-wrap gap-1.5">
+            {actions.map((a, i) => (
+              <Button key={a.id} size="xs" variant={i === 0 ? "default" : "outline"} onClick={() => onAction?.(a.id)}>
+                {a.label}
+              </Button>
+            ))}
+          </span>
+        )}
+      </AlertDescription>
     </Alert>
   );
 }

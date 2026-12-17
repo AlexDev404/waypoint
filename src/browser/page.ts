@@ -87,6 +87,18 @@ export async function waitForLoad(tabId: number, timeoutMs = 15000): Promise<voi
 export interface TabInfo { tabId: number; title: string; url: string }
 
 /** The tabs this chat may use: the tab it started in plus any it opened. */
+const shorten = (s: string, max: number) => (s.length > max ? `${s.slice(0, max)}…` : s);
+
+/**
+ * URLs as shown to the model. A data: URL carries the whole file (an image tab can add
+ * hundreds of KB to every tab list), so it becomes a short label; very long URLs are cut.
+ */
+export function displayUrl(url: string): string {
+  const data = url.match(/^data:([^;,]*)/i);
+  if (data) return `data:${data[1] || "text/plain"} (${Math.round((url.length * 3) / 4 / 1024)} KB, contents not shown)`;
+  return shorten(url, 400);
+}
+
 export class TabSession {
   readonly initialTabId: number;
   private tabs = new Set<number>();
@@ -142,7 +154,7 @@ export class TabSession {
     for (const id of [...this.tabs]) {
       try {
         const t = await chrome.tabs.get(id);
-        out.push({ tabId: id, title: t.title ?? "", url: t.url ?? t.pendingUrl ?? "" });
+        out.push({ tabId: id, title: shorten(t.title ?? "", 150), url: displayUrl(t.url ?? t.pendingUrl ?? "") });
       } catch {
         this.tabs.delete(id);
       }

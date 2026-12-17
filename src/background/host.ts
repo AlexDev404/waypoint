@@ -6,13 +6,14 @@ import { describeError, makeClient } from "@/lib/anthropic";
 import { loadSettings, sandboxConfigured, type PermissionMode, type Settings } from "@/lib/settings";
 import { SandboxSession, sandboxOptions, sharedSession } from "@/sandbox/session";
 import { deleteSandbox, describeSandboxError, makeDockerClient, uploadSandboxFile } from "@/sandbox/docker";
+import { formatMB, PayloadTooLargeError, pruneImages, summarizeConversation, summaryMessage } from "@/agent/context";
 import { runAgent, type AgentEvents } from "@/agent/loop";
 import type { PermissionDecision, PlanRequest, ToolContext } from "@/agent/tools";
 import { setIndicator, TabSession } from "@/browser/page";
 import { detachTabs } from "@/browser/cdp";
 import {
   appendStream, fileKey, lastAssistant, titleFrom, uid, upsertTool, uploadKey, UPLOAD_DIR,
-  type StagedUpload, type UserFile,
+  type RecoverAction, type StagedUpload, type UserFile,
   type BgToPanel, type ChatSummary, type ChatView, type Item, type PanelToBg,
 } from "@/shared/chat";
 
@@ -205,7 +206,47 @@ function userContent(text: string, files: UserFile[] | undefined): string {
   return text.trim() ? `${text}\n\n${note}` : `(The user sent files without a message.)\n\n${note}`;
 }
 
-async function startRun(rec: ChatRecord, text: string, tabId: number, opts: { uploads?: StagedUpload[]; files?: UserFile[] } = {}) {
+const RECOVER_ACTIONS: { id: RecoverAction; label: string }[] = [
+  { id: "strip-images", label: "Remove images and retry" },
+  { id: "compact", label: "Compact and retry" },
+  { id: "new-chat-summary", label: "New chat from a summary" },
+  { id: "new-chat", label: "New chat" },
+];
+
+/** A vision helper: a separate request that looks at one image and returns a description. */
+async function describeImage(settings: Settings, rec: ChatRecord, image: { mediaType: string; base64: string }, opts: { path: string; question?: string }, signal: AbortSignal): Promise<string> {
+  const lastUser = [...rec.items].reverse().find((it): it is Extract<Item, { role: "user" }> => it.role === "user");
+  const task = lastUser?.text.trim().slice(0, 1500) ?? "";
+  const stream = makeClient(settings).messages.stream(
+    {
+      model: settings.model,
+      max_tokens: Math.min(settings.maxTokens, 4000),
+      system:
+        "You are a vision helper for another AI agent that cannot see this image. Describe it so the agent can work from your description alone: all visible text transcribed exactly (keep its layout, tables as Markdown), numbers, UI elements and their states, charts with their values and axes, layout and positions, colors only where they matter, and anything unclear or cut off. Answer the agent's question first and completely if there is one. Be precise and factual; don't guess beyond what is visible, and say so when something is unreadable.",
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: `${task ? `The user's current request to the agent:\n${task}\n\n` : ""}Image: ${opts.path}${opts.question ? `\nThe agent asks: ${opts.question}` : ""}` },
+            { type: "image", source: { type: "base64", media_type: image.mediaType as "image/png", data: image.base64 } },
+          ],
+        },
+      ],
+    },
+    { signal },
+  );
+  const msg = await stream.finalMessage();
+  return msg.content.filter((b): b is Anthropic.TextBlock => b.type === "text").map((b) => b.text).join("\n").trim() || "(The helper returned no description.)";
+}
+
+/** Remove items from index i on (and files they shared). */
+async function dropItemsFrom(rec: ChatRecord, i: number) {
+  const dropped = rec.items.slice(i).flatMap((it) => (it.role === "assistant" ? it.parts.flatMap((p) => (p.kind === "file" ? [fileKey(p.file.id)] : [])) : []));
+  if (dropped.length) await chrome.storage.local.remove(dropped);
+  rec.items = rec.items.slice(0, i);
+}
+
+async function startRun(rec: ChatRecord, text: string, tabId: number, opts: { uploads?: StagedUpload[]; files?: UserFile[]; resume?: boolean } = {}) {
   const settings = await loadSettings();
   const session = rec.tabs ? TabSession.restore(rec.tabs) : new TabSession(tabId);
   if (!session.has(tabId)) await session.add(tabId);
@@ -215,7 +256,7 @@ async function startRun(rec: ChatRecord, text: string, tabId: number, opts: { up
   const files: UserFile[] | undefined =
     opts.files?.map((f) => ({ ...f })) ?? opts.uploads?.map((u) => ({ name: u.name, size: u.size, mime: u.mime, status: "uploading" as const }));
   const userItem: Extract<Item, { role: "user" }> = { id: uid(), role: "user", text, ...(files?.length ? { files } : {}) };
-  addItem(rec, userItem);
+  if (!opts.resume) addItem(rec, userItem);
   if (rec.title === "New chat") rec.title = titleFrom(text.trim() || files?.map((f) => f.name).join(", ") || "Files");
 
   const run: Running = { controller: new AbortController(), session, allowed: new Set(rec.allowedDomains) };
@@ -236,7 +277,10 @@ async function startRun(rec: ChatRecord, text: string, tabId: number, opts: { up
 
   // Attached files go into the sandbox before the agent starts, so it can use them right away.
   if (opts.uploads?.length) await uploadFiles(rec, userItem, opts.uploads, sandbox);
-  rec.history.push({ role: "user", content: userContent(text, userItem.files) });
+  if (!opts.resume) {
+    userItem.h = rec.history.length;
+    rec.history.push({ role: "user", content: userContent(text, userItem.files) });
+  }
 
   const ctx: ToolContext = {
     tabs: session,
@@ -246,6 +290,7 @@ async function startRun(rec: ChatRecord, text: string, tabId: number, opts: { up
     allowedDomains: run.allowed,
     signal: run.controller.signal,
     sandbox,
+    ...(settings.imageViewing === "helper" ? { describeImage: (image, o) => describeImage(settings, rec, image, o, run.controller.signal) } : {}),
     shareFile: async ({ name, mime, base64, description }) => {
       const id = uid();
       await chrome.storage.local.set({ [fileKey(id)]: { name, mime, base64 } });
@@ -282,6 +327,7 @@ async function startRun(rec: ChatRecord, text: string, tabId: number, opts: { up
       }),
   };
 
+  let compactNotice: Extract<Item, { role: "notice" }> | null = null;
   const events: AgentEvents = {
     onTurnStart: () => {},
     onText: (d) => {
@@ -293,6 +339,25 @@ async function startRun(rec: ChatRecord, text: string, tabId: number, opts: { up
     onToolEnd: (call) => {
       itemChanged(rec.id, upsertTool(rec.items, call));
       rec.tabs = session.toJSON();
+      saveSoon(rec);
+    },
+    onCompacting: () => {
+      compactNotice = { id: uid(), role: "notice", tone: "info", text: "Compacting the conversation to stay under the size limit…" };
+      addItem(rec, compactNotice);
+    },
+    onCompact: ({ before, after, reason }) => {
+      const text = `Compacted the conversation${reason === "agent" ? " (requested by the agent)" : " to stay under the size limit"}: ${formatMB(before)} → ${formatMB(after)}. Earlier messages stay visible here, but the agent now works from a summary.`;
+      if (compactNotice) {
+        compactNotice.text = text;
+        itemChanged(rec.id, compactNotice);
+      } else addItem(rec, { id: uid(), role: "notice", tone: "info", text });
+      // Messages before this point can no longer be edited or regenerated.
+      for (const it of rec.items) {
+        if (it.role === "user" && it.h !== undefined) {
+          delete it.h;
+          itemChanged(rec.id, it);
+        }
+      }
       saveSoon(rec);
     },
     onStop: (reason, detail) => {
@@ -308,7 +373,15 @@ async function startRun(rec: ChatRecord, text: string, tabId: number, opts: { up
   try {
     await runAgent({ client: makeClient(settings), settings, model: settings.model, history: rec.history, ctx, events });
   } catch (err) {
-    addItem(rec, { id: uid(), role: "notice", tone: "error", text: describeError(err) });
+    if (err instanceof PayloadTooLargeError) {
+      addItem(rec, {
+        id: uid(),
+        role: "notice",
+        tone: "error",
+        text: `${err.message} The chat is too big to send. You can remove the images from it, compact it into a summary, or continue in a new chat.`,
+        actions: RECOVER_ACTIONS,
+      });
+    } else addItem(rec, { id: uid(), role: "notice", tone: "error", text: describeError(err) });
   } finally {
     running.delete(rec.id);
     updateKeepalive();
@@ -385,20 +458,85 @@ async function onPanelMessage(port: chrome.runtime.Port, msg: PanelToBg) {
     case "stop":
       running.get(msg.chatId)?.controller.abort();
       return;
+    case "edit": {
+      const rec = await getChat(msg.chatId);
+      if (!rec || running.has(rec.id)) return;
+      const idx = rec.items.findIndex((it) => it.id === msg.itemId);
+      const item = rec.items[idx];
+      if (item?.role !== "user" || item.h === undefined) return;
+      await dropItemsFrom(rec, idx);
+      rec.history = rec.history.slice(0, item.h);
+      rec.mode = msg.mode;
+      state.chatId = rec.id;
+      post(port, { type: "chat", chat: viewOf(rec) });
+      startRun(rec, msg.text, msg.tabId, { files: item.files?.filter((f) => f.status === "uploaded") });
+      return;
+    }
+    case "recover": {
+      const rec = await getChat(msg.chatId);
+      if (!rec || running.has(rec.id)) return;
+      const notice = rec.items.find((it) => it.id === msg.noticeId);
+      if (notice?.role === "notice") {
+        delete notice.actions;
+        itemChanged(rec.id, notice);
+      }
+      const settings = await loadSettings();
+      const summarize = async () => summarizeConversation(makeClient(settings), settings.model, settings.maxTokens, rec.history);
+      try {
+        if (msg.action === "new-chat") {
+          state.chatId = null;
+          post(port, { type: "chat", chat: null });
+          return;
+        }
+        if (msg.action === "strip-images") {
+          const n = pruneImages(rec.history, 0);
+          addItem(rec, { id: uid(), role: "notice", tone: "info", text: `Removed ${n} image${n === 1 ? "" : "s"} from the conversation. Retrying…` });
+        }
+        if (msg.action === "compact") {
+          addItem(rec, { id: uid(), role: "notice", tone: "info", text: "Compacting the conversation…" });
+          rec.history = [summaryMessage(await summarize())];
+          for (const it of rec.items) if (it.role === "user") delete it.h;
+          addItem(rec, { id: uid(), role: "notice", tone: "info", text: "Compacted. Retrying from the summary…" });
+        }
+        if (msg.action === "new-chat-summary") {
+          const summary = await summarize();
+          const fresh = newRecord(msg.mode);
+          fresh.title = `${rec.title} (continued)`;
+          fresh.history = [summaryMessage(summary), { role: "assistant", content: "I have the summary of the previous chat and will continue from there. What would you like me to do next?" }];
+          fresh.items = [{ id: uid(), role: "notice", tone: "info", text: `This chat continues from a summary of “${rec.title}”. Send a message to pick up where it left off.` }];
+          cache.set(fresh.id, fresh);
+          await saveNow(fresh);
+          await saveNow(rec);
+          state.chatId = fresh.id;
+          post(port, { type: "chat", chat: viewOf(fresh) });
+          broadcastChats(await index());
+          return;
+        }
+        await saveNow(rec);
+        state.chatId = rec.id;
+        startRun(rec, "", msg.tabId, { resume: true });
+      } catch (e) {
+        addItem(rec, { id: uid(), role: "notice", tone: "error", text: describeError(e), actions: RECOVER_ACTIONS });
+        await saveNow(rec);
+      }
+      return;
+    }
     case "regenerate": {
       const rec = await getChat(msg.chatId);
       if (!rec || running.has(rec.id)) return;
-      // The last message the user typed: in items, and in history (a user message without tool results).
       const itemIdx = rec.items.map((it) => it.role).lastIndexOf("user");
-      const histIdx = rec.history.findLastIndex(
-        (m) => m.role === "user" && (typeof m.content === "string" || !m.content.some((b) => b.type === "tool_result")),
-      );
-      if (itemIdx < 0 || histIdx < 0) return;
-      const { text, files } = rec.items[itemIdx] as Extract<Item, { role: "user" }>;
-      // Files shared by the replaced reply go with it.
-      const dropped = rec.items.slice(itemIdx).flatMap((it) => (it.role === "assistant" ? it.parts.flatMap((p) => (p.kind === "file" ? [fileKey(p.file.id)] : [])) : []));
-      if (dropped.length) await chrome.storage.local.remove(dropped);
-      rec.items = rec.items.slice(0, itemIdx);
+      if (itemIdx < 0) return;
+      const { text, files, h } = rec.items[itemIdx] as Extract<Item, { role: "user" }>;
+      // Where that message sits in the API history. Chats saved before positions were
+      // recorded fall back to the last typed message (one without tool results).
+      const compacted = rec.history.some((m) => typeof m.content === "string" ? m.content.startsWith("<conversation_summary>") : m.content.some((b) => b.type === "text" && b.text.startsWith("<conversation_summary>")));
+      const histIdx = h ?? (compacted ? -1 : rec.history.findLastIndex((m) => m.role === "user" && (typeof m.content === "string" || !m.content.some((b) => b.type === "tool_result"))));
+      if (histIdx < 0) {
+        addItem(rec, { id: uid(), role: "notice", tone: "info", text: "This message is from before the conversation was compacted, so it can't be regenerated. Send it again as a new message instead." });
+        await saveNow(rec);
+        return;
+      }
+      await dropItemsFrom(rec, itemIdx);
       rec.history = rec.history.slice(0, histIdx);
       rec.mode = msg.mode;
       state.chatId = rec.id;

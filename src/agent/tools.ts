@@ -42,6 +42,10 @@ export interface ToolContext {
   signal: AbortSignal;
   /** Hand the user a file in the chat (download/open card). */
   shareFile(file: { name: string; mime: string; base64: string; description?: string }): Promise<void>;
+  /** Set by compact_conversation: the loop compacts before the next request. */
+  compactRequested?: boolean;
+  /** Describe an image with a separate model call (the vision helper); absent to show images directly. */
+  describeImage?(image: { mediaType: string; base64: string }, opts: { path: string; question?: string }): Promise<string>;
   /** Docker sandbox for running code; absent when sandboxes are off or not configured. */
   sandbox?: SandboxSession;
 }
@@ -128,6 +132,12 @@ const schemas = {
   }),
   view_image: z.object({
     path: z.string().describe("Exact path of an image file in the Docker sandbox, e.g. /workspace/user_uploads/photo.jpg or /workspace/chart.png."),
+    question: z.string().optional().describe("What you need to know from the image (focuses the description), e.g. 'read the table in the top half' or 'is there an error message?'."),
+    detail: z.enum(["normal", "high"]).optional().describe("normal (default): about 1200 px, ~150 KB. high: up to 1568 px, ~600 KB; only when small text is unreadable."),
+    direct: z.boolean().optional().describe("See the image yourself instead of getting a description. It then counts toward the conversation size limit; use only when a description isn't enough (e.g. exact layout)."),
+  }),
+  compact_conversation: z.object({
+    reason: z.string().optional().describe("Why you're compacting (for the log)."),
   }),
   sandbox_expose_port: z.object({
     port: z.number().int().min(1).max(65535).describe("Port a server in the sandbox is listening on."),
@@ -208,7 +218,9 @@ const descriptions: Record<ToolName, string> = {
   sandbox_write_file: "Create or overwrite a file in the Docker sandbox.",
   sandbox_read_file: "Read a text file from the Docker sandbox.",
   view_image:
-    "Look at an image file in the Docker sandbox: you receive the image itself. Use it for uploaded photos, screenshots and scans, and to check charts or images you generated. PNG, JPEG, GIF and WebP work directly; most other formats are converted; large images are scaled down to fit.",
+    "Look at an image file in the Docker sandbox: uploaded photos, screenshots and scans, or charts and images you generated. Images are scaled and compressed to stay small. Depending on the user's settings you get either a detailed description from a vision helper (a separate model call that looks at the image for you; the result says so) or the image itself. Pass question to get what you need from it.",
+  compact_conversation:
+    "Summarize the conversation so far and restart from the summary, to stay under the request size limit and save tokens. Use it when the conversation has many large tool results or images, or before starting a long new phase of work. Images and full tool outputs are dropped; the summary keeps the task, progress, decisions, paths and next steps.",
   sandbox_expose_port: "Publish a port of a server running in the Docker sandbox and get a public URL for it, which you can open in a browser tab with navigate.",
   web_fetch: "Fetch a URL directly (without a tab) and return its readable text: HTML is reduced to text, JSON and plain text are returned as-is. Good for docs, APIs and reading pages you don't need to interact with. No cookies are sent.",
   share_file:
@@ -328,8 +340,12 @@ const truncate = (s: string, max: number) => (s.length > max ? s.slice(0, max) +
 // ---------- view_image ----------
 
 const API_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
-const MAX_EDGE = 1568; // longest side the API uses without downscaling
-const MAX_IMAGE_BYTES = 3_500_000; // stays under the API's 5 MB base64 limit per image
+/** Size targets: everything viewed counts toward the request size limit (about 3 MB). */
+const IMAGE_TARGETS = {
+  normal: { maxEdge: 1200, maxBytes: 150_000 },
+  high: { maxEdge: 1568, maxBytes: 600_000 },
+} as const;
+type ImageTarget = (typeof IMAGE_TARGETS)[keyof typeof IMAGE_TARGETS];
 
 function sniffImageType(b: Uint8Array): string | null {
   if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return "image/png";
@@ -345,8 +361,9 @@ function sniffImageType(b: Uint8Array): string | null {
   return null;
 }
 
-/** An image file as API image content: passed through when it fits, else decoded, scaled and re-encoded. */
-async function imageForModel(bytes: Uint8Array, path: string): Promise<{ mediaType: string; base64: string; note: string }> {
+/** An image file as API image content: passed through when it fits the target, else decoded, scaled and compressed. */
+async function imageForModel(bytes: Uint8Array, path: string, target: ImageTarget): Promise<{ mediaType: string; base64: string; note: string }> {
+  const { maxEdge, maxBytes } = target;
   const type = sniffImageType(bytes);
   if (!type) throw new Error(`${path} doesn't look like an image file. Check it with \`file ${path}\` in the sandbox.`);
   let bitmap: ImageBitmap | null = null;
@@ -356,27 +373,43 @@ async function imageForModel(bytes: Uint8Array, path: string): Promise<{ mediaTy
     /* can't decode in the browser (e.g. SVG, TIFF, HEIC) */
   }
   if (!bitmap) {
-    if (API_IMAGE_TYPES.has(type) && bytes.length <= MAX_IMAGE_BYTES)
+    if (API_IMAGE_TYPES.has(type) && bytes.length <= maxBytes)
       return { mediaType: type, base64: bytesToBase64(bytes), note: `${path} (${type}, ${(bytes.length / 1024).toFixed(0)} KB)` };
     throw new Error(`Can't display ${path} (${type}) directly. Convert it to PNG in the sandbox first (e.g. with ImageMagick: convert in.ext out.png, or Python's Pillow), then view the PNG.`);
   }
   const { width, height } = bitmap;
-  const fits = Math.max(width, height) <= MAX_EDGE && bytes.length <= MAX_IMAGE_BYTES && API_IMAGE_TYPES.has(type);
+  const fits = Math.max(width, height) <= maxEdge && bytes.length <= maxBytes && API_IMAGE_TYPES.has(type);
   if (fits) {
     bitmap.close();
-    return { mediaType: type, base64: bytesToBase64(bytes), note: `${path} (${width}×${height}, ${type})` };
+    return { mediaType: type, base64: bytesToBase64(bytes), note: `${path} (${width}×${height}, ${type}, ${Math.round(bytes.length / 1024)} KB)` };
   }
-  const scale = Math.min(1, MAX_EDGE / Math.max(width, height));
-  const w = Math.max(1, Math.round(width * scale)), h = Math.max(1, Math.round(height * scale));
-  const canvas = new OffscreenCanvas(w, h);
-  canvas.getContext("2d")!.drawImage(bitmap, 0, 0, w, h);
+  // Scale to the target edge, then compress: PNG if that's already small (sharp text), else
+  // JPEG at falling quality, then smaller sizes, until it fits the byte target.
+  let scale = Math.min(1, maxEdge / Math.max(width, height));
+  let blob: Blob | null = null;
+  let w = width, h = height;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    w = Math.max(1, Math.round(width * scale));
+    h = Math.max(1, Math.round(height * scale));
+    const canvas = new OffscreenCanvas(w, h);
+    const g = canvas.getContext("2d")!;
+    g.fillStyle = "#fff"; // JPEG has no transparency
+    g.fillRect(0, 0, w, h);
+    g.drawImage(bitmap, 0, 0, w, h);
+    blob = await canvas.convertToBlob({ type: "image/png" });
+    if (blob.size > maxBytes) blob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.75 });
+    if (blob.size > maxBytes) blob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.55 });
+    if (blob.size <= maxBytes || Math.max(w, h) <= 400) break;
+    scale *= 0.75;
+  }
   bitmap.close();
-  // PNG keeps sharp edges and transparency; fall back to JPEG if that's too big.
-  let blob = await canvas.convertToBlob({ type: "image/png" });
-  if (blob.size > MAX_IMAGE_BYTES) blob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.85 });
-  const resized = scale < 1 ? `, scaled from ${width}×${height} to ${w}×${h}` : "";
+  const resized = w !== width || h !== height ? `, scaled from ${width}×${height} to ${w}×${h}` : "";
   const converted = type === "image/gif" ? ", first frame" : !API_IMAGE_TYPES.has(type) ? `, converted from ${type}` : "";
-  return { mediaType: blob.type, base64: bytesToBase64(new Uint8Array(await blob.arrayBuffer())), note: `${path} (${width}×${height}${resized}${converted})` };
+  return {
+    mediaType: blob!.type,
+    base64: bytesToBase64(new Uint8Array(await blob!.arrayBuffer())),
+    note: `${path} (${width}×${height}${resized}${converted}, ${Math.round(blob!.size / 1024)} KB)`,
+  };
 }
 
 function image(shot: cdp.Screenshot, note: string): Anthropic.ToolResultBlockParam["content"] {
@@ -521,11 +554,23 @@ export async function runTool(name: string, rawInput: unknown, ctx: ToolContext)
       const sbx = await sandboxFor(ctx);
       const path = await resolvePath(sbx, input.path as string);
       const bytes = await sbx.files.read(path, { maxBytes: 60_000_000 });
-      const img = await imageForModel(bytes, path);
+      const question = input.question as string | undefined;
+      // The vision helper looks at the image in its own request, so only text enters this conversation.
+      if (ctx.describeImage && !input.direct) {
+        const img = await imageForModel(bytes, path, IMAGE_TARGETS.high);
+        const description = await ctx.describeImage(img, { path, question });
+        return `Description of ${img.note} from the vision helper (a separate model call that looked at the image; you did not receive the image itself, so treat fine details as reported, not seen). For specific details, call view_image again with a question; use direct: true only if you must see it yourself.\n\n${description}`;
+      }
+      const img = await imageForModel(bytes, path, IMAGE_TARGETS[(input.detail as "normal" | "high" | undefined) ?? "normal"]);
       return [
         { type: "text", text: `Image: ${img.note}` },
         { type: "image", source: { type: "base64", media_type: img.mediaType as "image/png", data: img.base64 } },
       ];
+    }
+
+    case "compact_conversation": {
+      ctx.compactRequested = true;
+      return "Compaction scheduled: the conversation will be summarized and restarted from the summary before your next turn.";
     }
 
     case "sandbox_expose_port": {

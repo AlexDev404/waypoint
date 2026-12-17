@@ -31,6 +31,18 @@ icon (a map-paper pin on a moss-to-pine tile) into `public/icons/`.
 - **Model switcher:** click the model name at the top of the panel. Type to search by name or ID;
   recently used models are pinned, and long server catalogs are capped at 40 rows with a count.
 - **Regenerate:** reruns your last message and replaces the reply.
+- **Edit** any of your messages (pencil under it): sending the edit reruns the chat from there.
+- **Copy** your messages, the agent's replies, and code blocks (copy button on each).
+- **Up / Down arrow** in an empty message box brings back what you sent (last 50 by default;
+  Settings → Message history).
+- **Chat size:** servers reject requests over a size limit (about 3 MB; HTTP 413). Waypoint keeps
+  only the 3 most recent images, shortens `data:` URLs in the tab list, scales images the agent
+  views, and compacts the chat into a summary at 80% of the limit (Settings → Request size
+  limit). The agent can also compact on its own. If a 413 still happens, the chat offers: remove
+  images and retry, compact and retry, a new chat from a summary, or a new chat.
+- **Image viewing:** by default a vision helper (a separate model call) looks at sandbox images
+  and the agent gets a detailed description, so images don't fill the chat; the agent can still
+  view an image directly when it must (Settings → Viewing sandbox images).
 - **Files:** when you ask for a spreadsheet, export or document, the agent shares a file in the
   chat with a preview (CSV and `.xlsx` as tables, text, images), **Download** (keeps the file
   name) and **Open**. Files are stored with the chat and deleted with it.

@@ -17,9 +17,9 @@ const results = [];
 let phase = "startup";
 // Never hang: report where we were and exit.
 setTimeout(() => {
-  console.log(`FAIL  watchdog: stuck in phase "${phase}" after 360s`);
+  console.log(`FAIL  watchdog: stuck in phase "${phase}" after 480s`);
   process.exit(2);
-}, 360_000).unref();
+}, 480_000).unref();
 const check = (name, ok, detail = "") => {
   results.push({ name, ok, detail });
   console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  — ${detail}` : ""}`);
@@ -305,6 +305,7 @@ try {
     const big = img("vi_big");
     const dims = big ? [Buffer.from(big.source.data, "base64").readUInt32BE(16), Buffer.from(big.source.data, "base64").readUInt32BE(20)] : [];
     check("view_image scales a large image to 1568px", !!big && dims[0] === 1568 && dims[1] === 1045 && /scaled from 2400×1600 to 1568×1045/.test(txt("vi_big")), `${dims.join("×")} — ${txt("vi_big")}`);
+    check("view_image via the vision helper returns a description, not an image", !img("vi_helper") && /from the vision helper/.test(txt("vi_helper")) && txt("vi_helper").includes("HELPER: a green striped") && docker.helperSawImage === true, txt("vi_helper").slice(0, 140));
     check("view_image explains formats it can't show (SVG)", !img("vi_svg") && /Convert it to PNG/.test(txt("vi_svg")), txt("vi_svg").slice(0, 120));
   }
   check("web_fetch read the page as text", /Title: Waypoint test shop/.test(tbText) && tbText.includes("Test shop"));
@@ -398,6 +399,77 @@ try {
   }
   check("a second file with the same name gets a numbered name", docker.files.has(`${upUid}:/workspace/user_uploads/data (1).csv`), [...docker.files.keys()].filter((k) => k.includes("user_uploads")).map((k) => k.split(":")[1]).join(", "));
   await shot(sp2, "sidepanel-uploads.png");
+
+  // ---- 9. Chat size: compaction, 413 recovery, Up arrow, edit, copy ----
+  phase = "9. Chat size: compaction, 413 recovery, Up ";
+  console.log(`PHASE ${phase}`);
+  await opt.eval(`chrome.storage.local.get('settings').then(r => chrome.storage.local.set({ settings: { ...r.settings, contextLimitMB: 0.5 } }))`);
+  await sleep(300);
+  const newChat = async (text) => {
+    await sp2.eval(`document.querySelector('button[title="New chat"]').click(), true`);
+    await sleep(500);
+    await sp2.eval(setValue("textarea", text));
+    await sleep(150);
+    await sp2.eval(`document.querySelector('button[title="Send"]').click(), true`);
+  };
+  const waitFor = async (re, n = 150) => {
+    let t = "";
+    for (let i = 0; i < n && !re.test(t); i++) {
+      await sleep(300);
+      await sp2.eval(clickText("Allow on this site"));
+      t = await sp2.eval("document.body.innerText");
+    }
+    return t;
+  };
+  await newChat("Please fill the context with big results.");
+  const cText = await waitFor(/Compaction done\.|Not compacted\.|API error/);
+  check("chat near the size limit is compacted automatically", /Compaction done\. Restarted with 1 message/.test(cText) && /Compacted the conversation to stay under the size limit: \d+ KB → \d+ KB/.test(cText), cText.match(/(Compacted[^\n]*|Compaction done[^\n]*|Not compacted[^\n]*)/g)?.join(" | ") ?? "");
+  check("compaction ran as a separate summary request without the bulk", docker.compactRequests >= 1 && docker.compactInputBytes < 450_000, `${docker.compactRequests} request(s), ${Math.round((docker.compactInputBytes ?? 0) / 1024)} KB`);
+  await opt.eval(`chrome.storage.local.get('settings').then(r => chrome.storage.local.set({ settings: { ...r.settings, contextLimitMB: 3 } }))`);
+
+  await newChat("Send a huge payload please.");
+  let t413 = await waitFor(/Remove images and retry/);
+  check("HTTP 413 offers ways out instead of a dead end", /too large \(HTTP 413/.test(t413) && ["Remove images and retry", "Compact and retry", "New chat from a summary", "New chat"].every((l) => t413.includes(l)));
+  await sp2.eval(clickText("Remove images and retry"));
+  t413 = await waitFor(/Recovered\./);
+  check("retry after 413 continues the same chat", t413.includes("Recovered.") && !t413.includes("Remove images and retry"));
+  check("code blocks render with a copy button", await sp2.eval(`!!document.querySelector('[data-codeblock] [data-copy="Copy code"]')`));
+  await sp2.eval(`(window.__copied = [], navigator.clipboard.writeText = async (t) => { window.__copied.push(t); }, true)`);
+  await sp2.eval(`document.querySelector('[data-codeblock] [data-copy="Copy code"]').click(), true`);
+  await sp2.eval(`[...document.querySelectorAll('[data-copy="Copy reply"]')].at(-1).click(), true`);
+  await sp2.eval(`[...document.querySelectorAll('[data-copy="Copy message"]')].at(-1).click(), true`);
+  await sleep(300);
+  const copied = await sp2.eval("window.__copied");
+  check("copy buttons copy the code, the reply and your message", copied[0] === "console.log(1);" && copied[1]?.startsWith("**Recovered.**") && copied[2] === "Send a huge payload please.", JSON.stringify(copied).slice(0, 160));
+
+  // Up arrow brings back sent messages; Down returns to the draft.
+  const key = async (k) => {
+    for (const type of ["rawKeyDown", "keyUp"]) await sp2.send("Input.dispatchKeyEvent", { type, key: k, code: k, windowsVirtualKeyCode: k === "ArrowUp" ? 38 : 40 });
+    await sleep(120);
+  };
+  await sp2.eval(`document.querySelector('footer textarea').focus(), true`);
+  await key("ArrowUp");
+  const up1 = await sp2.eval(`document.querySelector('footer textarea').value`);
+  await key("ArrowUp");
+  const up2 = await sp2.eval(`document.querySelector('footer textarea').value`);
+  await key("ArrowDown");
+  await key("ArrowDown");
+  const down = await sp2.eval(`document.querySelector('footer textarea').value`);
+  check("Up arrow recalls sent messages, Down goes back", up1 === "Send a huge payload please." && up2 === "Please fill the context with big results." && down === "", JSON.stringify([up1, up2, down]));
+
+  // Edit the message: the reply is regenerated from the edited text.
+  const before413 = requests.length;
+  await sp2.eval(`[...document.querySelectorAll('[title="Edit message"]')].at(-1).click(), true`);
+  await sleep(300);
+  await sp2.eval(setValue('[data-user-message] textarea', "Send a huge payload please (edited)."));
+  await sleep(150);
+  await sp2.eval(clickText("Send"));
+  const edited = await waitFor(/\(edited\)[\s\S]*Recovered\./);
+  const lastReq = requests.slice(before413).filter((r) => r.body?.messages).at(-1);
+  const firstMsg = lastReq?.body.messages[0];
+  const firstMsgText = typeof firstMsg?.content === "string" ? firstMsg.content : (firstMsg?.content ?? []).map((b) => b.text ?? "").join("");
+  check("editing a message reruns from it with the new text", edited.split("Send a huge payload please").length === 2 && firstMsgText.startsWith("Send a huge payload please (edited).") && lastReq.body.messages.length === 1, `${(edited.match(/Send a huge payload please[^\n]*/g) ?? []).join(" | ")}; ${lastReq?.body.messages.length} message(s) sent`);
+  await shot(sp2, "sidepanel-size.png");
 
   check("no page or extension errors", errors.length === 0, errors.slice(0, 3).join(" ; "));
 } catch (e) {

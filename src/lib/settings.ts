@@ -15,6 +15,12 @@ export interface Settings {
   includeExplicitPermissionsPrompt: boolean;
   includeToolUsagePrompt: boolean;
   customInstructions: string;
+  /** Request size limit of the server, in MB; the chat is compacted at 80% of it. */
+  contextLimitMB: number;
+  /** How view_image shows images: a helper describes them (small), or the agent sees them directly. */
+  imageViewing: "helper" | "direct";
+  /** How many sent messages the Up arrow can recall. */
+  inputHistorySize: number;
   /** Anthropic server-side web search. "auto": on for Anthropic's API, off for custom servers. */
   webSearch: "auto" | "on" | "off";
   /** Docker cloud sandboxes for running scripts. */
@@ -51,6 +57,9 @@ export const DEFAULT_SETTINGS: Settings = {
   includeExplicitPermissionsPrompt: true,
   includeToolUsagePrompt: false,
   customInstructions: "",
+  contextLimitMB: 3,
+  imageViewing: "helper",
+  inputHistorySize: 50,
   webSearch: "auto",
   sandboxEnabled: false,
   dockerId: "",
