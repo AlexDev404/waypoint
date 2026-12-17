@@ -471,6 +471,30 @@ try {
   check("editing a message reruns from it with the new text", edited.split("Send a huge payload please").length === 2 && firstMsgText.startsWith("Send a huge payload please (edited).") && lastReq.body.messages.length === 1, `${(edited.match(/Send a huge payload please[^\n]*/g) ?? []).join(" | ")}; ${lastReq?.body.messages.length} message(s) sent`);
   await shot(sp2, "sidepanel-size.png");
 
+  // Scrolling up while the agent works: the view must stay where the user put it.
+  await sp2.send("Emulation.setDeviceMetricsOverride", { width: 420, height: 360, deviceScaleFactor: 1, mobile: false });
+  await newChat("Please fill the context with big results (scroll test).");
+  const vp = `document.querySelector('[data-slot="scroll-area-viewport"]')`;
+  // Open the action log so each new action adds a row, then scroll up while it grows.
+  for (let i = 0; i < 40; i++) {
+    await sleep(250);
+    await sp2.eval(clickText("Allow on this site"));
+    const opened = await sp2.eval(`(() => { const b = [...document.querySelectorAll("button")].find((x) => x.textContent.startsWith("Used Waypoint")); if (!b) return false; if (b.getAttribute("aria-expanded") !== "true") b.click(); return true; })()`);
+    if (opened && (await sp2.eval(`${vp}.scrollHeight - ${vp}.clientHeight`)) > 60) break;
+  }
+  // Headless background tabs don't render frames, so the browser never fires scroll events
+  // here; send the one a visible panel would get.
+  await sp2.eval(`(${vp}.scrollTop = 0, ${vp}.dispatchEvent(new Event("scroll")), true)`);
+  await sleep(400);
+  await waitFor(/Not compacted\.|Compaction done\.|API error/);
+  const kept = await sp2.eval(`({ top: ${vp}.scrollTop, overflow: ${vp}.scrollHeight - ${vp}.clientHeight, jump: !!document.querySelector('[title="Scroll to the latest message"]') })`);
+  check("scrolling up while the agent works keeps your place", kept.overflow > 100 && kept.top < 20 && kept.jump, JSON.stringify(kept));
+  await sp2.eval(`document.querySelector('[title="Scroll to the latest message"]').click(), true`);
+  await sleep(800);
+  const atEnd = await sp2.eval(`${vp}.scrollHeight - ${vp}.scrollTop - ${vp}.clientHeight`);
+  check("Jump to latest scrolls back down", atEnd < 80, `${Math.round(atEnd)} px from the bottom`);
+  await sp2.send("Emulation.clearDeviceMetricsOverride");
+
   check("no page or extension errors", errors.length === 0, errors.slice(0, 3).join(" ; "));
 } catch (e) {
   check("harness", false, e.stack);

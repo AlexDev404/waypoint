@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUpIcon, HistoryIcon, PaperclipIcon, RotateCcwIcon, SettingsIcon, SquareIcon, SquarePenIcon, Trash2Icon } from "lucide-react";
+import { ArrowDownIcon, ArrowUpIcon, HistoryIcon, PaperclipIcon, RotateCcwIcon, SettingsIcon, SquareIcon, SquarePenIcon, Trash2Icon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ModelPicker } from "./model-picker";
@@ -95,6 +95,18 @@ export function App() {
   const [draftMode, setDraftMode] = useState<PermissionMode>("ask");
   const [chips, setChips] = useState<ChipSet | null>(null);
   const bottom = useRef<HTMLDivElement>(null);
+  // Follow new content only while the user is at the bottom; scrolling up stops it.
+  const pinned = useRef(true);
+  const [showJump, setShowJump] = useState(false);
+  // The chat's scrolling element: the viewport that contains the bottom marker.
+  const viewport = () => bottom.current?.closest<HTMLElement>('[data-slot="scroll-area-viewport"]') ?? null;
+  const toBottom = (smooth = false) => {
+    pinned.current = true;
+    setShowJump(false);
+    const v = viewport();
+    // Animate only when visible: a hidden page doesn't draw frames, so a smooth scroll wouldn't move.
+    if (v) v.scrollTo({ top: v.scrollHeight, behavior: smooth && document.visibilityState === "visible" ? "smooth" : "auto" });
+  };
 
   const running = chat?.status === "running";
   const mode = chat?.mode ?? draftMode;
@@ -125,9 +137,29 @@ export function App() {
     };
   }, []);
 
+  // Track whether the user is at the bottom. Scroll events don't bubble and don't reach React
+  // handlers on the ScrollArea, so listen on the document in the capture phase.
   useEffect(() => {
-    bottom.current?.scrollIntoView({ block: "end" });
+    const onScroll = (e: Event) => {
+      const v = viewport();
+      if (!v || e.target !== v) return; // code blocks and previews scroll too
+      const atBottom = v.scrollHeight - v.scrollTop - v.clientHeight < 80;
+      pinned.current = atBottom;
+      setShowJump(!atBottom);
+    };
+    document.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    return () => document.removeEventListener("scroll", onScroll, { capture: true });
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // New content: keep following only if the user hasn't scrolled up.
+  useEffect(() => {
+    if (pinned.current) bottom.current?.scrollIntoView({ block: "end" });
   }, [chat?.items, chat?.permission, chat?.plan, chat?.todos]);
+
+  // Opening another chat starts at its latest message.
+  useEffect(() => {
+    requestAnimationFrame(() => toBottom());
+  }, [chat?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const modelOptions = useMemo(() => {
     const list = models.length ? models : settings ? [{ id: settings.model, name: settings.model }] : [];
@@ -183,6 +215,7 @@ export function App() {
     if (tab?.id === undefined) return;
     setInput("");
     browse.current = null;
+    toBottom();
     if (text.trim()) remember(text);
     const uploads = attachments;
     setAttachments([]);
@@ -253,6 +286,7 @@ export function App() {
         </Button>
       </header>
 
+      <div className="relative flex min-h-0 flex-1 flex-col">
       <ScrollArea className="min-h-0 flex-1">
         {items.length === 0 ? (
           <EmptyState chips={chips} onPick={send} />
@@ -280,6 +314,18 @@ export function App() {
         )}
         <div ref={bottom} />
       </ScrollArea>
+      {showJump && (
+        <Button
+          size="xs"
+          variant="secondary"
+          className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full shadow-md"
+          title="Scroll to the latest message"
+          onClick={() => toBottom(true)}
+        >
+          <ArrowDownIcon /> {running ? "Jump to latest" : "Scroll to bottom"}
+        </Button>
+      )}
+      </div>
 
       <footer className="space-y-2 border-t p-3">
         {chat?.permission && <PermissionCard req={chat.permission} onDecide={(decision) => post({ type: "permission", chatId: chat.id, decision })} />}
