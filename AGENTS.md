@@ -42,14 +42,15 @@ Load `dist/` at `chrome://extensions` (Developer mode → Load unpacked).
 |---|---|
 | `public/manifest.json` | MV3 manifest. `key` = public key (pins the extension ID; see below). |
 | `src/background/` | Service worker. `host.ts` owns chats: runs the agent, stores chats (`chats` index + `chat:<id>`, files as `file:<id>`), talks to panels over a `chrome.runtime` port named `panel`. Tasks survive closing the panel. |
+| `src/agent/context.ts` | Request-size helpers: measure the body, prune images, strip thinking, compaction summary call, 413 error type. |
 | `src/agent/loop.ts` | Manual streaming tool-use loop on `@anthropic-ai/sdk` (`messages.stream` → `finalMessage()`), adaptive thinking, tab-context `<system-reminder>`s. |
 | `src/agent/tools.ts` | All tools: Zod schema (also the JSON Schema sent to the API) + description + `runTool` case. `toolDefinitions()` decides which are sent. |
-| `src/agent/system.ts` | System prompt: the user's prompts from `prompts.json`, plus Waypoint's own blocks (`CAPABILITIES_PROMPT`, `SANDBOX_PROMPT`, `PYTHON_SETUP`). Stable blocks are prompt-cached; don't put timestamps in them. |
+| `src/agent/system.ts` | System prompt: the user's prompts from `prompts.json`, plus Waypoint's own blocks (`CAPABILITIES_PROMPT`, `SIZE_PROMPT`, `SANDBOX_PROMPT`, `PYTHON_SETUP`). Stable blocks are prompt-cached; don't put timestamps in them. |
 | `src/browser/cdp.ts` | Chrome DevTools Protocol via `chrome.debugger`: screenshots, real input, `evaluate`, dialogs, console capture. |
 | `src/browser/page.ts` | Bridge to the content script (`callPage`), pointer/overlay, `TabSession` (the chat's tab group). |
 | `src/content/content.ts` | Injected into pages: accessibility tree with `ref_N` ids, find, page text, form input, file inputs, overlay (vignette, pointer, Stop pill). Built separately as one IIFE. |
 | `src/sandbox/` | Docker Sandboxes via the official `@docker/sandboxes` SDK. `docker.ts` (client, create with kit/fallback, file writes, errors), `session.ts` (per-chat or shared sandbox, timeout options). |
-| `src/sidepanel/` | Panel UI (thin client of the host): `App.tsx`, `parts.tsx` (messages, action log + labels, cards, file cards), `model-picker.tsx`, `use-chat.ts`. |
+| `src/sidepanel/` | Panel UI (thin client of the host): `App.tsx` (composer, attachments, Up-arrow recall, scrolling, edit/regenerate), `parts.tsx` (messages, copy buttons, code blocks, action log + labels, notices with actions, file cards), `model-picker.tsx`, `use-chat.ts`. |
 | `src/options/` | Settings page. |
 | `src/shared/chat.ts` | Chat types and the panel ↔ host message protocol (`PanelToBg`, `BgToPanel`). |
 | `src/lib/` | `settings.ts` (defaults + storage), `anthropic.ts` (client, model list), `xlsx-preview.ts`, `use-settings.ts` (React hook, panel/options only). |
@@ -93,6 +94,17 @@ Load `dist/` at `chrome://extensions` (Developer mode → Load unpacked).
 - **Vision helper:** with `imageViewing: "helper"`, `view_image` sends the image to a separate
   request (`describeImage` in `host.ts`) and returns text; `direct: true` bypasses it. The agent
   is told it got a description, deliberately.
+- **Python in the sandbox:** the first command of a session that uses `python`/`pip` runs
+  `PYTHON_SETUP` (venv at `/opt/venv`) first, once. It must never block or fail the agent's command; on failure it
+  reports the full output and isn't retried that session.
+- **Chat scrolling:** the panel follows new content only while the user is at the bottom.
+  The viewport is found with `bottom.closest('[data-slot="scroll-area-viewport"]')` and tracked
+  by a document-level capture `scroll` listener (React `onScroll` on the shadcn `ScrollArea`
+  doesn't reach the viewport). Sending a message or switching chats jumps to the bottom;
+  otherwise show "Jump to latest". Smooth scrolling only when the page is visible.
+- **Message history (Up arrow)** is stored as `inputHistory` in `chrome.storage.local`, capped at
+  `inputHistorySize` (default 50). Edit drops items from the edited message on
+  (`dropItemsFrom`) and reruns from its `h`.
 - **Sandbox timeouts** come from Settings (`sandboxTimeoutMinutes`, `sandboxOnTimeout`,
   `sandboxExtendWhileInUse`, default off). With extending off, `SandboxSession` refreshes
   status before each use and restarts or recreates a timed-out sandbox.
@@ -130,7 +142,10 @@ survives reinstalls. If you rotate `dist.pem`, update `public/manifest.json`'s `
 `mock-server.mjs` ("sandbox", "toolbox", default order task). A global watchdog fails the run
 if a phase hangs; `PHASE`/`STEP` lines in `tests/e2e/last-run.log` show where. Screenshots and
 request logs go to `tests/e2e/out/` (gitignored). Headless Chrome cancels extension downloads,
-so download tests stub `chrome.downloads.download`. Headless Chrome also sometimes never answers
+so download tests stub `chrome.downloads.download`.
+Headless background tabs render no frames, so scrolling doesn't fire `scroll` events and smooth
+scrolls don't move: scroll tests set `scrollTop` and dispatch a synthetic `scroll` event.
+The mock tells helper/compaction calls from agent calls by how the system prompt *starts*. Headless Chrome also sometimes never answers
 `Page.captureScreenshot` for a background page; `shot()` gives up after 10s and logs a `NOTE`
 (screenshots are for review, not checks). Don't "fix" that with `Page.bringToFront`: it changes
 the active tab the agent works in. Set `CHROME_PATH` if Chrome isn't found.
